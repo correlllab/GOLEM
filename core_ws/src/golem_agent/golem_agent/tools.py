@@ -598,7 +598,7 @@ class Toolbox:
         return self._start('navigate', timeout=time_limit_sec, target_object=target_object)
 
     def explore(self, time_limit_sec: float = 300.0) -> dict:
-        """Walk to unknown parts of the map until it is complete."""
+        """Walk to unknown parts of the map, inside the workspace, until it is complete."""
         return self._start('frontier_explore', timeout=time_limit_sec)
 
     def locate(self, target_object: str, arm: AutoArm = 'auto',

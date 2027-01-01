@@ -46,10 +46,16 @@ docker exec -it golem_ros bash
 source /opt/ros/humble/setup.bash && source /home/code/core_ws/install/setup.bash
 ros2 service call /control/confirm_engage std_srvs/srv/Trigger
 ros2 launch golem_bringup h12_desktop.launch.py use_model_servers:=false   # leave running; the rest in another such shell
+# click the corners of the area to explore in RViz with "Publish Point", the robot inside; then
+ros2 service call /workspace/confirm std_srvs/srv/Trigger
 ros2 action send_goal /skill/frontier_explore custom_ros_messages/action/SkillFrontierExplore \
   "{min_frontier_cells: 6, blacklist_radius: 0.6, min_goal_distance: 0.7, goal_timeout: 120.0, timeout: {sec: 1800, nanosec: 0}}" \
   --feedback
 ```
+
+The explorer refuses to walk until an operator has confirmed that
+[workspace polygon](https://github.com/correlllab/GOLEM/blob/main/core_ws/src/golem_slam/README.md#workspace-polygon),
+and explores inside it only.
 
 With a display, the MuJoCo viewer shows the robot in the kitchen and RViz the
 map, the costmap and the planned path. You'll see the map fill in, the costmap
@@ -58,7 +64,7 @@ walk to it. Unreachable frontiers are blacklisted after a timeout and the
 explorer moves on; the action succeeds with
 `map explored: X of N frontier goal(s) reached (A by Nav2, B seen on the way), F failed`
 when no frontiers remain. It aborts with the reason when goals failed and none was reached,
-or as soon as a goal fails while the workspace allows no driving.
+or when a goal fails or the next is due while the workspace allows no driving.
 
 ## The env knobs
 

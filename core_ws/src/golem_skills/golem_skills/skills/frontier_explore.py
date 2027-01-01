@@ -3,7 +3,8 @@ Explore the map's frontiers with Nav2 (/skill/frontier_explore).
 
 Walks the robot to the frontiers of slam_toolbox's /map via Nav2's
 /navigate_to_pose until no reachable frontier remains or the goal timeout
-expires:
+expires. SAFETY: it sends no goal while the operator's workspace polygon is not
+confirmed or in doubt (workspace_bounds.py), or while the arms are halted:
 
 - Only frontiers the robot can walk to count. A cell is walkable where /map
   has it free and the global costmap (/global_costmap/costmap) is below Nav2's
@@ -45,7 +46,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
 from ..actions.clients import await_acceptance
-from ..actions.execution import GoalRun
+from ..actions.execution import clear_halts, GoalRun
 
 # defaults for goal fields left at 0 (SkillFrontierExplore.action)
 DEFAULT_MIN_CELLS = 6
@@ -428,6 +429,7 @@ class FrontierExploreSkill:
 
     def _exec_frontier_explore(self, gh):
         """Run one exploration goal; an escaping exception aborts it."""
+        clear_halts(self)
         self._frontier_init()
         request = gh.request
         timeout = request.timeout.sec + request.timeout.nanosec * 1e-9
@@ -446,7 +448,8 @@ class FrontierExploreSkill:
 
         Each round waits up to MAP_WAIT for a /map newer than the last goal's
         end and a costmap COSTMAP_LAG newer than that map, then uses the latest
-        it has. A failed or blocked goal is blacklisted; a goal reached or
+        it has. Aborts at the start, and before each goal, when there is no workspace to
+        walk in. A failed or blocked goal is blacklisted; a goal reached or
         seen on the way counts in goals_reached. Aborts when a goal failed because the
         workspace allows no driving now, and when goals were sent but none was reached:
         the map is not explored then.
@@ -456,6 +459,9 @@ class FrontierExploreSkill:
         min_goal_distance = request.min_goal_distance or DEFAULT_MIN_GOAL_DISTANCE
         goal_timeout = request.goal_timeout or DEFAULT_GOAL_TIMEOUT
         log = self.get_logger()
+        unready = self.workspace_bounds.ready()[1]
+        if unready is not None:
+            return run.abort(f'not walking: {unready}')
         if not self._frontier_nav.wait_for_server(timeout_sec=10.0):
             return run.abort('Nav2 /navigate_to_pose is not available')
         log.info(
@@ -520,7 +526,7 @@ class FrontierExploreSkill:
                 )
             if not run.phase('navigating', 0.5):
                 return run.result
-            halt = self.arm_halt_reason()
+            halt = self.arm_halt_reason() or self.workspace_bounds.ready()[1]
             if halt is not None:
                 return run.abort(f'not walking: {halt}')
             sent += 1

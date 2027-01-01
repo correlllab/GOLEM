@@ -423,11 +423,15 @@ class Explorer(Node, fe.FrontierExploreSkill):
         super().__init__('frontier_explore')
         self._open_results = []
         self._frontier_init()
-        self.halt = None
-        self.arm_halt_reason = lambda: self.halt  # SkillsBase's
+        self.halt = None  # what only its cause ends: the estop, a silent heartbeat
+        self._arm_halt_reason = self._stance_halt = self._slid = None  # what a skill latches
+        # SkillsBase's
+        self.arm_halt_reason = lambda: self.halt or self._arm_halt_reason or self._slid
+        self.unready = None  # why there is no workspace to walk in
         self.doubt = None  # why the workspace allows no driving
         self.arms = None  # why no drive can start with the arms where they are
         self.workspace_bounds = SimpleNamespace(  # FindObject's
+            ready=lambda: (None if self.unready else 'the workspace', self.unready),
             in_doubt=lambda: self.doubt, arms_block=lambda: self.arms, stopped=lambda: '')
         self.server = ActionServer(
             self, SkillFrontierExplore, '/skill/frontier_explore',
@@ -515,6 +519,61 @@ def test_no_drive_without_the_heartbeat(ros):
     assert result.result().status == GoalStatus.STATUS_ABORTED
     assert "not walking: safety heartbeat silent" in result.result().result.message
     assert fake.goals == []
+
+
+def _refusal(ros, fake, explorer):
+    """Explore, and return the message with which the goal is aborted."""
+    _, handle, _ = _explore(ros, fake, explorer=explorer)
+    result = handle.get_result_async()
+    assert _done(result, 30.0), 'no result in 30 s'
+    assert result.result().status == GoalStatus.STATUS_ABORTED, result.result().result.message
+    return result.result().result.message
+
+
+def test_no_drive_without_a_confirmed_workspace(ros):
+    """SAFETY: whoever sends the goal, nothing drives where no operator has set the bounds."""
+    fake, explorer = FakeStack(_two_rooms(), (1.0, 1.0)), Explorer()
+    explorer.unready = 'no workspace polygon is confirmed'
+    assert 'not walking: no workspace polygon is confirmed' in _refusal(ros, fake, explorer)
+    assert fake.goals == []
+
+
+def test_the_missing_workspace_is_told_before_there_is_a_map(ros):
+    """The operator hears at once what is missing, not after the timeout for a map."""
+    fake, explorer = FakeStack(_two_rooms(), (1.0, 1.0)), Explorer()
+    explorer._frontier_robot_xy = lambda: None
+    explorer.unready = 'no workspace polygon is confirmed'
+    assert 'no workspace polygon is confirmed' in _refusal(ros, fake, explorer)
+
+
+@pytest.mark.parametrize('what', ['unready', 'halt', '_arm_halt_reason'])
+@pytest.mark.parametrize('goals', [0, 1])
+def test_what_comes_while_it_runs_ends_the_exploration(ros, what, goals):
+    """SAFETY: a halt, or a workspace taken away, at the start or on a walk: no further drive."""
+    fake, explorer = FakeStack(_two_rooms(), (1.0, 1.0)), Explorer()
+    place = explorer._frontier_robot_xy
+
+    def robot_xy():
+        """Return the robot's place; the trouble comes once `goals` drives have ended."""
+        if len(fake.results) >= goals:
+            setattr(explorer, what, 'trouble')
+        return place()
+
+    explorer._frontier_robot_xy = robot_xy
+    assert 'not walking: trouble' in _refusal(ros, fake, explorer)
+    assert len(fake.goals) == goals
+
+
+def test_a_halt_of_the_last_skill_does_not_block_it(ros):
+    """What a finished skill latched about its own arm move ends with the next goal."""
+    fake, explorer = FakeStack(_two_rooms(), (1.0, 1.0)), Explorer()
+    explorer._arm_halt_reason = 'the last reach was aborted by the arm controller'
+    explorer._slid, explorer._stance_halt = 'the base slid', 'legs near a limit'
+    _, handle, _ = _explore(ros, fake, explorer=explorer)
+    result = handle.get_result_async()
+    assert _done(result, 60.0), 'no result in 60 s'
+    assert result.result().status == GoalStatus.STATUS_SUCCEEDED, result.result().result.message
+    assert fake.goals and explorer._stance_halt is None
 
 
 def test_node_explores_both_rooms_and_says_when_it_is_done(ros):

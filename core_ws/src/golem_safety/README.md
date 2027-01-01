@@ -148,6 +148,9 @@ The error is unmeasured on the real H1-2. A mounting error of the torso IMU of
   the estop. A failed connection at startup can latch it too.
 - **Silence.** By default, quiet input or state is reported while the last targets
   continue to be relayed. A frozen leg command cannot balance the robot.
+  This is also what happens when a leg or whole-body controller ends or crashes: it
+  sends no last command, and its stiff targets stay until the estop latches, this
+  layer ends or a new writer sends.
   A new writer must wait for `single_writer.handover_seconds` of silence.
   Overlapping writers on one input latch the estop.
 - **A paused terminal.** `ros2 launch` stops reading its nodes while its terminal is

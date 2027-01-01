@@ -134,13 +134,18 @@ lift or lost object. Verify the measured pose before commanding more motion.
 To pick and place, send `/skill/grasp`, read its result, then send
 `/skill/place`. The hand keeps its grip between the two, and `/skill/step` may
 move the robot in between. `/skill/place` refuses while the last grasp's object
-was not lifted.
+was not lifted. It reads the gripper before it lowers the hand and before it opens
+it, and fails with the hand shut when the object is gone, when no gripper state
+comes, or when the arms are halted.
 
 ```bash
 # set what a hand holds down on the purple block; the skill finds the holding hand
 ros2 action send_goal /skill/place custom_ros_messages/action/SkillPlace \
   "{place_target: 'purple block', timeout: {sec: 120, nanosec: 0}}" --feedback
 ```
+
+The hand keeps the heading it had at the grasp relative to the robot, within
+45 degrees either way: after a turn in between, the object turns with the robot.
 
 For set-down, leave `height` at zero. This needs the held object’s bottom
 recorded during grasp. Without that geometry the fallback can drop the
@@ -180,7 +185,9 @@ one runs wait their turn; Cancel ends all of them.
 
 ### Frontier exploration
 
-Start with navigation active and no competing operator stream. Follow the
+Start with navigation active, a confirmed
+[workspace polygon](../golem_slam/README.md#workspace-polygon) and no competing operator
+stream. Without the polygon the goal is aborted before the robot walks. Follow the
 [navigation demo](../../../docs/NAVIGATION_DEMO.md) for map and goal checks.
 
 ```bash
@@ -210,8 +217,11 @@ stopped before retrying. Cancellation can be refused or arrive too late.
 [hardware startup](../../../docs/RUNNING.md#real-robot). Use the gantry,
 verify the physical estop and starting pose before enabling pre-pose motion.
 Do not confirm unexpected movement or `NOT SETTLED`. Confirm separately
-only with feet loaded and the operator ready. A silent leg controller can
-leave the last targets active. A canceled action is not an emergency stop.
+only with feet loaded and the operator ready. A leg or whole-body controller
+that ends, crashes or goes silent leaves its last stiff targets active and no
+longer balances the robot: put the robot on the gantry before
+[stopping the software](../../../docs/RUNNING.md#stopping-the-real-h1-2).
+A canceled action is not an emergency stop.
 
 Run `h12_desktop.launch.py` for navigation, perception and skills. Beside `h12_real.launch.py` add
 `nav_cmd_vel_topic:=/cmd_vel`. It starts `golem_skills` and the model servers:

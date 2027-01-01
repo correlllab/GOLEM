@@ -38,3 +38,16 @@ def test_cloud_waits_for_transform_and_preserves_fields():
     np.testing.assert_allclose(xyz, [[1.0, 2.0, 0.5]])
     assert fields['intensity'][0] == 42.0
     assert msg.header.frame_id == 'body'  # the input cloud is not modified
+
+
+def test_clouds_wait_for_two_seconds_at_any_scan_rate():
+    """A transform that comes 1.5 s late still finds its cloud at 30 scans a second."""
+    from golem_slam.level_cloud import LevelCloud
+    log = SimpleNamespace(warn=lambda *a, **kw: None)
+    for hz in (10, 30):
+        node = SimpleNamespace(pending=deque(), _drain=lambda: None, get_logger=lambda: log)
+        for k in range(4 * hz):
+            msg = PointCloud2()
+            msg.header.stamp.sec, msg.header.stamp.nanosec = k // hz, k % hz * 10**9 // hz
+            LevelCloud._on_cloud(node, msg)
+        assert len(node.pending) == 2 * hz

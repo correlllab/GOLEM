@@ -47,7 +47,7 @@
             # Unit of a PointCloud2's per-point time: 0 s, 1 ms, 2 us, 3 ns.
             # Unused for CustomMsg, whose offset_time is in ns.
             timestamp_unit: 3
-            # Hz, scans per second.
+            # Hz, scans per second, for a lidar whose points carry no times. Unused for CustomMsg.
             scan_rate: 10
 
         mapping:

@@ -1,7 +1,7 @@
 """Check the obstacle check: the voxel grid, the arm spheres and plans among obstacles.
 
 The grid answers box queries exactly at voxel resolution; the arm spheres are the ones the IK
-joints move; the robot's own points and those at an arm's start and goal are dropped; a plan
+joints move; the robot's own points and those at an arm's start are dropped; a plan
 whose direct path runs through an obstacle goes around it or fails naming it, and every
 waypoint of a returned path is clear of it.
 """
@@ -139,8 +139,7 @@ def test_a_plan_keeps_off_an_obstacle_on_its_direct_path(planners, robot):
              if spheres.arm[i] and link.startswith('right_')]
     center = spheres.centers(halfway)[right].mean(axis=0)
     obstacles = planner.obstacle_checker(
-        [('cloud', cube(center), 0.0)], measured, start,
-        planner.grasp_positions(measured, goal), SETTINGS)
+        [('cloud', cube(center), 0.0)], measured, start, SETTINGS)
     assert obstacles.failure(halfway, 'halfway')
 
     plan = planner.plan_joint_goal(measured, start, goal, timing, arms=['right'],
@@ -171,8 +170,7 @@ def test_a_goal_inside_an_obstacle_fails(planners, robot):
     elbow = [i for i, link in enumerate(spheres.links)
              if spheres.arm[i] and link.startswith('right_') and 'elbow' in link][0]
     obstacles = planner.obstacle_checker(
-        [('cloud', cube(spheres.centers(goal_q)[elbow]), 0.0)], measured, start,
-        planner.grasp_positions(measured, goal), SETTINGS)
+        [('cloud', cube(spheres.centers(goal_q)[elbow]), 0.0)], measured, start, SETTINGS)
     config = planner_config_of(planner.config)
     plan = planner.plan_joint_goal(measured, start, goal,
                                    (config.dt, config.moving_speed, 5.0, 1.0),
@@ -190,3 +188,16 @@ def test_settings_are_checked():
         ObstacleSettings(padding=0.06, self_padding=0.05).check()
     with pytest.raises(ValueError):
         ObstacleSettings(region=(1.0, 0.0, -1.0, 1.0, -1.0, 1.0)).check()
+
+
+@pytest.mark.parametrize('clearance, inflation, kept', [
+    (0.30, 0.0, 0), (0.20, 0.0, 1), (0.21, 0.05, 0), (0.19, 0.05, 1)])
+def test_start_clearance_drops_what_is_near_the_start_and_only_that(planners, clearance,
+                                                                    inflation, kept):
+    """A point 0.25 m ahead of the hand's start is dropped within start_clearance + inflation."""
+    planner = planners('h12')
+    q = body_q(planner, 'prep')
+    hand = planner.grasp_positions(q, q[planner.arm_mask])[0]
+    checker = ObstacleChecker(planner.spheres, [('/cloud', [hand + [0.25, 0.0, 0.0]], inflation)],
+                              q, [hand], ObstacleSettings(start_clearance=clearance))
+    assert [grid.count for _, grid, _ in checker.grids] == [kept]

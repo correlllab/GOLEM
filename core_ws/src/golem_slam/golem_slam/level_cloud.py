@@ -2,8 +2,8 @@
 Transform the filtered cloud into the scan's frame before scan conversion.
 
 Humble's pointcloud_to_laserscan TF message filter can stall while the G1 walks, so
-the scan reads this node's output in target_frame instead. Each cloud waits in a
-bounded queue for the transform at its own stamp (non-blocking lookups), keeping
+the scan reads this node's output in target_frame instead. Each cloud waits up to
+WAIT s for the transform at its own stamp (non-blocking lookups), keeping
 FAST-LIO's deskewing, every point field and the stamp. OctoMap and level_odom read
 the body-frame cloud, not this one.
 
@@ -20,7 +20,11 @@ from sensor_msgs.msg import PointCloud2
 from tf2_ros import Buffer, TransformException, TransformListener
 
 from golem_slam.robot_geometry import transform_to_rt
+from golem_slam.scan_time import drop_old
 from golem_slam.self_filter import cloud_points
+
+# s a cloud waits for its transform at most
+WAIT = 2.0
 
 
 class LevelCloud(Node):
@@ -30,7 +34,7 @@ class LevelCloud(Node):
         """Declare target_frame and start the subscription and the 50 Hz retry timer."""
         super().__init__('level_cloud')
         self.target_frame = self.declare_parameter('target_frame', 'base_footprint').value
-        self.pending = deque(maxlen=20)  # at most two seconds at the sensor's 10 Hz
+        self.pending = deque()
         self.buffer = Buffer()
         self.listener = TransformListener(self.buffer, self)
         self.publisher = self.create_publisher(PointCloud2, 'cloud_out', qos_profile_sensor_data)
@@ -38,11 +42,11 @@ class LevelCloud(Node):
         self.create_timer(0.02, self._drain)
 
     def _on_cloud(self, msg):
-        """Queue the cloud, dropping the oldest when full, and publish what is ready."""
-        if len(self.pending) == self.pending.maxlen:
+        """Queue the cloud, dropping those that waited too long, and publish what is ready."""
+        self.pending.append(msg)
+        if drop_old(self.pending, WAIT):
             self.get_logger().warn('dropping oldest cloud waiting for scan-frame TF',
                                    throttle_duration_sec=5.0)
-        self.pending.append(msg)
         self._drain()
 
     def _drain(self):

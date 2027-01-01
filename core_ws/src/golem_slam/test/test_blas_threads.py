@@ -1,4 +1,4 @@
-"""Test that level_odom, which fits the floor in every scan, runs numpy on one BLAS thread."""
+"""Test that level_odom, which fits the floor all the time, runs numpy on one BLAS thread."""
 
 import os
 import subprocess

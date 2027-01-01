@@ -20,6 +20,9 @@ from golem_control.inference.action_map import torque_bounds
 
 __all__ = ['ArmPipeline', 'ArmPipelineConfig']
 
+# rad a joint may run past its target before it brakes harder than trajectory_gentle_acc
+GENTLE_PAST = 0.02
+
 
 @dataclass(frozen=True)
 class ArmPipelineConfig:
@@ -35,6 +38,9 @@ class ArmPipelineConfig:
     effort_limits: np.ndarray  # motor torque limits (Nm)
     trajectory_max_vel: float = 2.0  # rad/s
     trajectory_max_acc: float = 10.0  # rad/s^2
+    # rad/s^2 for starts and arrivals; a joint that this would carry past its target brakes with up
+    # to trajectory_max_acc, which also bounds this one
+    trajectory_gentle_acc: float = np.inf
     arrived_tol: float = 0.01  # rad
     arrived_reach_tol: float = 0.01  # m
     integral_gain: float = 0.01
@@ -93,15 +99,26 @@ class ArmPipeline:
         self.held_off[:] = False
 
     def _synchronized_step(self) -> np.ndarray:
-        """Step all upper-body joints together toward posture within max_vel and max_acc."""
+        """
+        Step all upper-body joints together toward posture within max_vel and max_acc.
+
+        SAFETY: a new target behind an arm at speed, or right ahead of it, must not wait for the
+        gentle braking: the acceleration rises as far as the joint that would run past needs it.
+        """
         c = self.cfg
         delta = self.posture - self.ik_q
         dist = max(float(np.abs(delta).max()), 1e-9)
-        cap = min(c.trajectory_max_vel, float(np.sqrt(2.0 * c.trajectory_max_acc * dist)))
+        gentle = min(c.trajectory_gentle_acc, c.trajectory_max_acc)
+        room = np.maximum(delta * np.sign(self.traj_v), 0.0) + GENTLE_PAST
+        need = float((self.traj_v ** 2 / (2.0 * room)).max())
+        acc = min(max(gentle, need), c.trajectory_max_acc)
+        # the most from which a stop at the target fits, with the way this tick still goes at it
+        cap = min(c.trajectory_max_vel,
+                  gentle * (float(np.sqrt(c.dt ** 2 + 2.0 * dist / gentle)) - c.dt))
         v = delta / c.dt * min(1.0, cap * c.dt / dist)
         dv = v - self.traj_v
         dv_max = max(float(np.abs(dv).max()), 1e-12)
-        self.traj_v = self.traj_v + dv * min(1.0, c.trajectory_max_acc * c.dt / dv_max)
+        self.traj_v = self.traj_v + dv * min(1.0, acc * c.dt / dv_max)
         return self.ik_q + self.traj_v * c.dt
 
     def _hold_range(self, q_measured: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

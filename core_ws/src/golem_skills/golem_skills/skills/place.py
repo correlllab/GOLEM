@@ -25,9 +25,10 @@ SET_DOWN_FALLBACK_M above the top face, and the object drops from there. With
 PLACE_HEIGHT_STEP higher each time, PLACE_HEIGHT_TRIES heights in all.
 
 At each height (release_candidates): with the node's last grasp made by the
-releasing hand, first the hand's orientation at that grasp (world-anchored, so
-a cube grasped top-down is released level and the fingers open along the axis
-they closed on); then top-down; then the hand's
+releasing hand, first the hand's orientation at that grasp (its tilt world-anchored,
+so a cube grasped top-down is released level and the fingers open along the axis
+they closed on; its heading turned with the robot, turned_with_robot, so the hand points
+as far from the body's front as at the grasp); then top-down; then the hand's
 current orientation (its orientation at 'prep'). Only the first carries the
 object's geometry: the bottom point is known for the grasp's orientation.
 
@@ -37,6 +38,13 @@ not reach is skipped without moving the arm. A candidate the arm stops short
 of is given up for the next; a descent that had started backs up to the
 pre-release pose first, so the hand is not left low over the target. With none
 reached the goal aborts saying where the target is (reach_hint).
+
+SAFETY: the hand opens only with the object in it and the arms free to move. Its state is
+read just before the descent and again just before the opening (_grip_lost, the grasp's own
+grip check): a hand that lost the object does not go down, or climbs away unopened, and the
+goal fails; the memory then no longer has the object in the hand, nor on the target.
+Arms halted by then (arm_halt_reason: the heartbeat, a base that slid) keep the hand shut
+where it is, and the goal fails with the reason.
 
 After the hand opens (_retreat): the skill waits for gripper states that came
 after the open command to read the fingers open past the object (SkillsBase.gripper_released),
@@ -364,7 +372,8 @@ def release_candidates(top, height, hand_quat, grasp_quat=None, contact_in_grasp
     bottom by each of SET_DOWN_YAWS_DEG, the object level in each.
     `hand_quat`: the hand's pinch-frame orientation (x, y, z, w) to keep, or
     None when it is unknown; `grasp_quat`: the GraspGenX frame's orientation at
-    the releasing hand's last grasp, pelvis frame, or None; `contact_in_grasp`:
+    the releasing hand's last grasp, pelvis frame, its heading as seen from the robot
+    then, or None; `contact_in_grasp`:
     the finger contact point in the GraspGenX frame (m), needed with
     `grasp_quat`; `bottom_in_grasp`: GraspOutcome.bottom_in_hand, or None. Each
     entry is (PINCH or GRASP, the Pose of that frame, a label): per height, the
@@ -473,6 +482,45 @@ def yawed(quat, deg):
                    [0.0, 0.0, 1.0]])
     T[:3, :3] = Rz @ T[:3, :3]
     return pose_quat(matrix_to_pose(T))
+
+
+def turned_with_robot(pose, pelvis_then, pelvis_now, up_w):
+    """
+    Return (`pose` turned about the vertical as the robot has turned, that turn in deg).
+
+    `pose`: a Pose in the world frame, whose position stays; `pelvis_then`, `pelvis_now`: the
+    pelvis's 4x4 poses in that frame; `up_w`: the true vertical there, a unit vector. About it
+    a level object stays level however the robot leans; the turn is left positive, whichever
+    way the world frame's +Z points.
+    """
+    D = np.linalg.inv(pelvis_then) @ pelvis_now
+    turned = math.atan2(D[1, 0], D[0, 0])
+    T = pose_to_matrix(pose)
+    T[:3, :3] = _axis_rotation(up_w, turned) @ T[:3, :3]
+    return matrix_to_pose(T), math.degrees(turned)
+
+
+def grasp_turned_with_robot(node, outcome):
+    """
+    Return the grasp `outcome`'s world pose, turned as the robot has since (logged).
+
+    Unturned, with a warning, when TF has no pelvis pose for then or now, or no
+    LEVEL_FRAME: a turn about a leaning pelvis's own axis would tilt the object.
+    """
+    now = node._pelvis_in_world()
+    level = node._transform_pose(pose_at((0.0, 0.0, 0.0)), LEVEL_FRAME, node.world_frame)
+    missing = ('the robot pose at the grasp' if outcome.pelvis_w is None else
+               'the robot pose' if now is None else
+               f'the frame {LEVEL_FRAME!r}' if level is None else None)
+    if missing is not None:
+        node.get_logger().warn(
+            f'place: {missing} is unknown; the object keeps its heading in the room, '
+            'not the one relative to the robot')
+        return outcome.pose
+    grasp, turned = turned_with_robot(
+        outcome.pose, outcome.pelvis_w, now, pose_to_matrix(level)[:3, 2])
+    node.get_logger().info(f'place: the robot has turned {turned:+.0f} deg since the grasp')
+    return grasp
 
 
 def raised(pose, dz):
@@ -859,11 +907,21 @@ class PlaceSkill(PlaceServo):
         with self.watch_pelvis(seen_from):
             frame, label, err = self._carry_to_release(
                 run, gh, arm, place, aim_p, aim_w, height, mine)
-        if err:
-            return run.abort(err)
-
-        if not run.phase('release', 0.9):
-            return run.result
+            if err:
+                return run.abort(err)
+            lost = self._grip_lost(arm, mine)
+            # SAFETY: a cancel, then a halt are asked after the grip check, which may wait for
+            # a hand state: a halted arm may be off the release pose, and could not take the
+            # open hand away
+            if not run.phase('release', 0.9):
+                return run.result
+            halt = self.arm_halt_reason()
+        if halt is not None:
+            return run.abort(f'arm halted before the release: {halt}; '
+                             + (lost or f'the {arm} hand still holds the object'))
+        if lost is not None:
+            err = self._retreat(run, gh, arm, frame, None)
+            return run.abort(f'not released: {lost}' + (f'; retreat: {err}' if err else ''))
         held_mm = self.gripper_aperture(arm) if self.robot.hand == 'magpie' else None
         opened_at = self.robot_now()
         if not self.open_gripper(arm):
@@ -926,6 +984,31 @@ class PlaceSkill(PlaceServo):
             result = (None, f'not verified: {err}')
         ok, message = place_result(done, placed, place, result)
         return run.succeed(message) if ok else run.abort(message)
+
+    def _grip_lost(self, arm, outcome):
+        """
+        Return why `arm`'s hand is not known to hold its object now, or None when it is.
+
+        Read from a hand state newer than the call (GraspSkill._grip_check), against the
+        object's width at the grasp when `outcome` (the hand's GraspOutcome, or None) has it.
+        An object that is gone is let go in the memory, where it stays as a hint at its last
+        sighting, and the grasp is over; without a state both stay as they are.
+        """
+        reason, state = self._grip_check(arm, self.robot_now(),
+                                         None if outcome is None else outcome.width_mm)
+        if reason is None:
+            return None
+        if not state:
+            return (f'the {arm} hand gives no reading, so nothing tells whether it still holds '
+                    'the object; it stays shut')
+        held = self.object_memory.held_by(arm)
+        if held is not None:
+            self.object_memory.let_go(held)
+            self.object_memory.doubt(held)
+        if outcome is not None:
+            self._last_grasp_outcome = None
+        return (f'the {arm} hand no longer holds '
+                f'{"the object" if held is None else repr(held)}: {reason}')
 
     def _remember_release(self, arm, bottom, height):
         """
@@ -1413,7 +1496,6 @@ class PlaceSkill(PlaceServo):
                     'orientation of the grasp')
             else:
                 contact_in_grasp = T_off[:3, 3]
-        self._log_carry_start(arm, outcome, contact_in_grasp, frames[GRASP])
         tried = 0
         # the count of candidates depends on which inputs are known, not on their values
         bottom = outcome.bottom_in_hand if outcome is not None else None
@@ -1426,6 +1508,12 @@ class PlaceSkill(PlaceServo):
                 if getattr(self, 'reoriented_releases_on', lambda: False)() else None)
         n = len(release_candidates(top_p, height, hand_quat, (0.0, 0.0, 0.0, 1.0),
                                    contact_in_grasp, bottom, flip))
+        # turned once, so that every candidate stands still in the world while the arm leans
+        # the robot; a pose kept in the pelvis frame turns with the robot by itself
+        grasp = outcome.pose if outcome is not None else None
+        if contact_in_grasp is not None and outcome.frame != 'pelvis':
+            grasp = grasp_turned_with_robot(self, outcome)
+        self._log_carry_start(arm, outcome, grasp, contact_in_grasp, frames[GRASP])
 
         def poses(i, shift=(0.0, 0.0)):
             """
@@ -1453,7 +1541,7 @@ class PlaceSkill(PlaceServo):
                 self._release_top_p = top_now
             grasp_quat = None
             if contact_in_grasp is not None:
-                g = self._transform_pose(outcome.pose, outcome.frame, 'pelvis')
+                g = self._transform_pose(grasp, outcome.frame, 'pelvis')
                 if g is None:
                     return f'{outcome.frame} -> pelvis TF lost before the place'
                 grasp_quat = pose_quat(g)
@@ -1574,6 +1662,14 @@ class PlaceSkill(PlaceServo):
                         f'place: candidate {i} reachable via planned carry to pre-release '
                         f'({m:.2f} rad from the {j} limit)')
         skipped = sum(1 for r in results.values() if r.why is not None)
+        lost = None
+
+        def grip():
+            """Return whether the hand still holds the object, keeping why not in `lost`."""
+            nonlocal lost
+            lost = self._grip_lost(arm, outcome)
+            return lost is None
+
         for i in ranked:
             if gh.is_cancel_requested or run.remaining() <= 0.0:
                 return None, None, 'canceled or timed out during the place'
@@ -1597,9 +1693,11 @@ class PlaceSkill(PlaceServo):
                    if flip and r_i is not None and r_i.margin is not None else ''))
             tried += 1
             reached = self._reach_release(
-                run, gh, frame, (pre_p, pre_w), (pose_p, pose_w), label, order,
+                run, gh, frame, (pre_p, pre_w), (pose_p, pose_w), label, order, grip=grip,
                 **({'servo': servo} if servo else {}),
                 **({'planned_carry': True} if planned_fallback else {}))
+            if lost is not None:
+                return None, None, f'not lowered: {lost}'
             if reached:
                 return frame, f'{label}, {kinds.get(i, "unchecked")}', None
             if reached is None and kinds.get(i) == 'at a joint limit' \
@@ -1668,12 +1766,13 @@ class PlaceSkill(PlaceServo):
             f'holds the object ({skipped} the IK does not reach or reaches only at a joint '
             f'limit, {tried} the arm stopped short of); ' + reach_hint(top_p, arm) + step)
 
-    def _log_carry_start(self, arm, outcome, contact_in_grasp, grasp_frame):
+    def _log_carry_start(self, arm, outcome, grasp, contact_in_grasp, grasp_frame):
         """
         Log, at INFO, the grasp in use and the arm's joints at the carry's start.
 
         So a place's reach can be re-assessed offline from its log: the grasp
-        frame's pose in the pelvis frame (now and as grasped), bottom_in_hand,
+        frame's pose in the pelvis frame (now, and `grasp`, the one to release in),
+        bottom_in_hand,
         the pinch point in the grasp frame, the object's height, and the arm's
         joint positions (rad).
         """
@@ -1683,11 +1782,11 @@ class PlaceSkill(PlaceServo):
                     ' '.join(f'{v:.4f}' for v in pose_xyz(p)) + ' | '
                     + ' '.join(f'{v:.4f}' for v in pose_quat(p)))
         g = (None if outcome is None else
-             self._transform_pose(outcome.pose, outcome.frame, 'pelvis'))
+             self._transform_pose(grasp, outcome.frame, 'pelvis'))
         vec = (lambda v: 'none' if v is None else
                '(' + ', '.join(f'{float(x):.4f}' for x in v) + ')')
         self.get_logger().info(
-            f'place: carry start ({arm}): grasp as grasped (pelvis) {xyzq(g)}; '
+            f'place: carry start ({arm}): grasp to release in (pelvis) {xyzq(g)}; '
             f'{grasp_frame} now {xyzq(self._frame_pose_in_pelvis(grasp_frame))}; '
             f'bottom_in_hand {vec(None if outcome is None else outcome.bottom_in_hand)}; '
             f'pinch in grasp {vec(contact_in_grasp)}; height '
@@ -1782,7 +1881,7 @@ class PlaceSkill(PlaceServo):
             'transit to the pre-release pose', target_w=pre_w)
 
     def _reach_release(self, run, gh, frame, pre, release, label, order=CARRY_ORDERS[0],
-                       planned_carry=False, servo=None):
+                       planned_carry=False, servo=None, grip=None):
         """
         Carry `frame` above the release pose, descend onto it and servo it on.
 
@@ -1791,7 +1890,9 @@ class PlaceSkill(PlaceServo):
         None when the carry stopped short: the place ends there, the object still
         held, since a carry the balance guard stopped (and retracted) cannot be
         told from one the arm stopped, and trying the next pose would lean the
-        robot again. `pre`, `release`: (pose in the live pelvis frame, the same in
+        robot again. None also when `grip`, called at `pre` before anything lowers the
+        hand, returns False (the hand lost the object).
+        `pre`, `release`: (pose in the live pelvis frame, the same in
         self.world_frame or None) of the pre-release and release poses. The
         carry to `pre` is straight and unplanned (_carry); the descent is
         straight and unplanned, re-resolved into the live pelvis frame per
@@ -1813,6 +1914,8 @@ class PlaceSkill(PlaceServo):
                 return None
         elif not self._carry(frame, pre_p, run, gh, pre_w, order):
             self.get_logger().warn(f'place: the straight carry ({label}) stopped short')
+            return None
+        if grip is not None and not grip():
             return None
         if servo is not None:
             got = servo(frame, (pose_p, pose_w))

@@ -5,11 +5,12 @@ import os
 from pathlib import Path
 import threading
 import time
+from types import SimpleNamespace
 
 from custom_ros_messages.action import GraspFrameTarget
 from geometry_msgs.msg import PoseStamped
 from golem_control.model.profile import load_profile
-from golem_control.ros.joint_state_publisher import JointStatePublisher
+from golem_control.ros.joint_state_publisher import JointStatePublisher, STATE_MAX_AGE_S
 from golem_control.ros.upper_node import UpperControlNode
 from golem_control.ros.whole_body_node import WholeBodyControlNode, make_executor
 from launch import LaunchContext
@@ -86,6 +87,106 @@ def test_joint_state_publisher_republishes_lowstate():
         helper.destroy_node()
         if ctx.ok():
             rclpy.shutdown(context=ctx)
+
+
+class _StepClock:
+    """Stand in for RobotClock with a time the test sets."""
+
+    def __init__(self):
+        """Start at 100 s."""
+        self.time = 100.0
+
+    def now(self) -> float:
+        """Return the set robot time, s."""
+        return self.time
+
+
+@pytest.fixture
+def quiet_rig():
+    """
+    Yield (publisher node, its clock, the messages it published, what it logged).
+
+    Nothing is spun: the test delivers each /lowstate and each timer tick by hand.
+    """
+    ctx = rclpy.Context()
+    rclpy.init(args=[], context=ctx, domain_id=TEST_DOMAIN)
+    jsp = JointStatePublisher(context=ctx, parameter_overrides=[Parameter('robot', value='h12')])
+    clock, sent, said = _StepClock(), [], []
+    jsp._state._clock = clock
+    jsp._publisher = SimpleNamespace(publish=sent.append)
+    jsp.get_logger = lambda: SimpleNamespace(info=said.append, warn=said.append)
+    yield jsp, clock, sent, said
+    jsp.shutdown()
+    jsp.destroy_node()
+    rclpy.shutdown(context=ctx)
+
+
+def _ticks(jsp, clock, seconds):
+    """Let `seconds` of robot time pass in 10 ms ticks of the publisher's timer."""
+    for _ in range(round(seconds * 100)):
+        clock.time += 0.01
+        jsp.publish_joint_states()
+
+
+def _sample(q):
+    """Return a LowState with motor 13 at q rad."""
+    msg = LowState()
+    msg.motor_state[13].q = q
+    return msg
+
+
+def test_no_joint_states_before_the_first_lowstate(quiet_rig):
+    """SAFETY: no angles are made up: the first message carries the first sample's."""
+    jsp, clock, sent, said = quiet_rig
+    _ticks(jsp, clock, 2.0)
+    assert sent == [] and said == []
+    jsp._state._receive(_sample(0.42))
+    jsp.publish_joint_states()
+    assert sent[0].position[13] == pytest.approx(0.42)
+
+
+def test_joint_states_stop_with_lowstate_and_come_back(quiet_rig):
+    """SAFETY: old angles get no new stamps; each change is logged once."""
+    jsp, clock, sent, said = quiet_rig
+    jsp._state._receive(_sample(0.1))
+    _ticks(jsp, clock, 1.0)
+    # the samples stop: at most STATE_MAX_AGE_S of repeats, then silence
+    assert len(sent) == pytest.approx(STATE_MAX_AGE_S * 100, abs=1)
+    assert len([text for text in said if 'stopped' in text]) == 1
+    sent.clear()
+    said.clear()
+    jsp._state._receive(_sample(0.2))
+    _ticks(jsp, clock, 0.05)
+    assert len(sent) == 5 and sent[0].position[13] == pytest.approx(0.2)
+    assert len(said) == 1
+
+
+def test_a_short_gap_in_lowstate_makes_none_in_the_joint_states(quiet_rig):
+    """Samples 50 ms apart, as the simulator's longest pauses: every tick publishes."""
+    jsp, clock, sent, _ = quiet_rig
+    for _ in range(10):
+        jsp._state._receive(_sample(0.1))
+        _ticks(jsp, clock, 0.05)
+    assert len(sent) == 50
+
+
+def test_a_simulator_that_stands_still_ages_no_sample():
+    """Under use_sim_time the age is /clock's: a paused simulation never makes a sample old."""
+    ctx = rclpy.Context()
+    rclpy.init(args=[], context=ctx, domain_id=TEST_DOMAIN)
+    jsp = JointStatePublisher(context=ctx, parameter_overrides=[
+        Parameter('robot', value='h12'), Parameter('use_sim_time', value=True)])
+    sent = []
+    jsp._publisher = SimpleNamespace(publish=sent.append)
+    try:
+        jsp._state._receive(_sample(0.1))
+        time.sleep(2.0 * STATE_MAX_AGE_S)
+        jsp.publish_joint_states()
+        assert len(sent) == 1
+    finally:
+        jsp.shutdown()
+        jsp.destroy_node()
+        rclpy.shutdown(context=ctx)
 
 
 def test_upper_control_node_grasp_goal_and_zero_gain_shutdown():

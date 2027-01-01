@@ -14,9 +14,9 @@ import pytest
 
 from golem_skills.grasp_synthesis import METHODS
 from golem_skills.grasp_synthesis.common import SynthesisInput
-from golem_skills.perception_utils import approach_pose, pose_to_matrix
+from golem_skills.perception_utils import approach_pose, matrix_to_pose, pose_to_matrix
 from golem_skills.reach_model import HAND_HIT_POINTS, ReachModel, ReachResult, hand_hits
-from golem_skills.skills.grasp import (CONTACT_OFFSET, LIFT_HEIGHT, GraspSkill,
+from golem_skills.skills.grasp import (APPROACH_BACK_M, CONTACT_OFFSET, LIFT_HEIGHT, GraspSkill,
                                        approach_waypoints, ranked_approach_waypoints)
 from golem_skills.skills.grasp_reach import MARGIN_ENOUGH_RAD, closest_miss, pick_by_margin
 from golem_skills.grasp_synthesis.top_down import top_down_pose
@@ -430,18 +430,165 @@ def test_a_refusal_by_the_scene_alone_asks_for_the_other_arm_not_a_step():
     assert 'no base step changes that: try the other arm' in err
 
 
-@pytest.mark.parametrize('height, planned', [(0.06, False), (-0.02, False), (-0.10, True)])
-def test_a_hand_lower_than_the_pre_grasp_gets_there_by_a_planned_way(height, planned):
-    """SAFETY: from below the straight way could lead through the table's edge."""
-    sent = []
-    node = SimpleNamespace(
-        _frame_pose_in_pelvis=lambda frame: top_down_pose((0.30, -0.18, height)),
-        move_frame_to=lambda *a, **kw: sent.append(kw['do_plan']) or True,
-        _straight_line_move=lambda *a, **kw: sent.append(False) or True)
-    assert GraspSkill._approach_pregrasp(
-        node, 'right_grasp_frame', top_down_pose((0.45, -0.10, 0.0)),
-        SimpleNamespace(remaining=lambda: 60.0), None)
-    assert sent == [planned]
+class _ReachNode:
+    """Stand in for the skills node in _reach_candidate: record every move to a pre-grasp."""
+
+    _reach_candidate = GraspSkill._reach_candidate
+    _approach_pregrasp = GraspSkill._approach_pregrasp
+
+    def __init__(self, height=0.30, unstaged=False, refused=0):
+        """Start the hand at `height` [m]; the planner refuses its first `refused` requests."""
+        self.hand = top_down_pose((0.25, -0.20, height))
+        self._unstaged, self.refused, self.log = unstaged, refused, _Log()
+        self.stuck, self.shift, self.resettable, self.misses = False, None, False, 0
+        self._last_planning_failed, self._last_plan_message = False, ''
+        self.robot = SimpleNamespace(grasp_frames={'right': 'f'}, hand='magpie')
+        self.ways, self.resets = [], 0
+
+    def _frame_pose_in_pelvis(self, frame):
+        """Return the hand's pose."""
+        return self.hand
+
+    def _straight_line_move(self, frame, pose, *args, **kwargs):
+        """Record a straight, unplanned way and take the hand there, unless it is stuck."""
+        self._last_planning_failed = False
+        self.ways.append(('straight', pose_to_matrix(pose)[:3, 3]))
+        if self.stuck:
+            return False
+        self.hand = pose
+        return True
+
+    def move_frame_to(self, frame, pose, do_plan=True, **kwargs):
+        """Record a planned way; refuse it or take the hand there."""
+        assert do_plan
+        self.ways.append(('planned', pose_to_matrix(pose)[:3, 3]))
+        self.refused -= 1
+        self._last_planning_failed = self.refused >= 0
+        if self._last_planning_failed:
+            self._last_plan_message = 'goal brings a link near an obstacle'
+            return False
+        self.hand = pose
+        return True
+
+    def _move_in_along_axis(self, gh, arm, targets, i, strict_depth):
+        """Return the contact, or a miss for the first `misses` candidates that got here."""
+        self.misses -= 1
+        return (None, 'missed') if self.misses >= 0 else (f'contact {i}', None)
+
+    def _live_pelvis_pose(self, pose_w):
+        """Return the pose as the pelvis, moved by `shift` [m], sees it."""
+        seen = pose_to_matrix(pose_w)
+        seen[:3, 3] -= self.shift
+        return matrix_to_pose(seen)
+
+    def _stage_or_stay(self, *args, **kwargs):
+        """Count the reset; arrive and clear the flag as the skill does if `resettable`."""
+        self.resets += 1
+        if not self.resettable:
+            return 'not reset'
+        self._unstaged, self.hand = False, top_down_pose((0.25, -0.20, 0.30))
+        return None
+
+    def _pelvis_walked(self):
+        """Report a standing robot."""
+        return None
+
+    def arm_halt_reason(self):
+        """Report no halt."""
+        return None
+
+    def _publish_grasp_markers(self, *args):
+        """Drop the markers."""
+
+    def _publish_target_tf(self, *args):
+        """Drop the frames."""
+
+    def get_logger(self):
+        """Return the collecting logger."""
+        return self.log
+
+
+PREGRASPS = [top_down_pose((0.45, y, 0.0)) for y in (-0.20, -0.10)]
+
+
+def _reach(node, pregrasps=PREGRASPS, strict_depth=False, attempts=1):
+    """Run _reach_candidate for `pregrasps`, moving the arm for at most `attempts`."""
+    world = pregrasps if node.shift is not None else [None] * len(pregrasps)
+    cands = SimpleNamespace(gripper_width=0.1, attempts=attempts, grasps=pregrasps,
+                            labels=['a', 'b', 'c'], tiers=[0] * 3, scores=[1.0] * 3,
+                            total=len(pregrasps))
+    targets = SimpleNamespace(frame='pelvis', grasps_p=pregrasps, approaches_p=pregrasps,
+                              approaches_w=world, have_world=False)
+    return node._reach_candidate(
+        SimpleNamespace(remaining=lambda: 60.0, say=lambda text: None),
+        SimpleNamespace(is_cancel_requested=False), SimpleNamespace(visual_servo=False),
+        'cube', 'right', cands, targets, ('staging right', {}), strict_depth=strict_depth)
+
+
+@pytest.mark.parametrize('height, unstaged, planned', [
+    (0.06, False, False), (-0.02, False, False), (-0.10, False, True), (0.30, True, True)])
+def test_from_below_or_after_a_missed_staging_the_way_is_planned(height, unstaged, planned):
+    """SAFETY: the hand goes straight only from above, or the last stretch on the axis."""
+    node = _ReachNode(height, unstaged)
+    assert _reach(node) == ('contact 0', None)
+    end = pose_to_matrix(PREGRASPS[0])
+    assert [kind for kind, _ in node.ways] == (['planned'] if planned else []) + ['straight']
+    np.testing.assert_allclose(node.ways[-1][1], end[:3, 3])
+    if planned:
+        np.testing.assert_allclose(node.ways[0][1], end[:3, 3] - APPROACH_BACK_M * end[:3, 2])
+
+
+def test_a_way_the_planner_refuses_leads_to_the_next_grasp_without_a_reset():
+    """The hand has not moved, so the next grasp is tried from where it is."""
+    node = _ReachNode(unstaged=True, refused=1)
+    assert _reach(node) == ('contact 1', None)
+    assert node.resets == 0
+    assert [kind for kind, _ in node.ways] == ['planned', 'planned', 'straight']
+
+
+def test_after_one_refusal_a_lower_grasp_is_not_gone_to_straight():
+    """SAFETY: staging was reached and the second pre-grasp is below the hand: still planned."""
+    node = _ReachNode(height=0.0, refused=1)
+    assert _reach(node, [top_down_pose((0.45, -0.20, 0.10)), PREGRASPS[1]])[0] == 'contact 1'
+    assert [kind for kind, _ in node.ways] == ['planned', 'planned', 'straight']
+
+
+def test_a_reached_reset_does_not_forget_a_refusal():
+    """SAFETY: one refused, one missed and reset from: the third way is planned too."""
+    node = _ReachNode(unstaged=True, refused=1)
+    node.resettable, node.misses = True, 1
+    third = top_down_pose((0.45, -0.15, 0.0))
+    assert _reach(node, [*PREGRASPS, third], attempts=2) == ('contact 2', None)
+    assert node.resets == 1
+    assert [kind for kind, _ in node.ways] == ['planned'] + ['planned', 'straight'] * 2
+
+
+def test_a_straight_way_that_fails_at_once_is_still_followed_by_the_reset():
+    """SAFETY: a hand blocked where it stands is taken back by the planner, or the grasp ends."""
+    node = _ReachNode()
+    node.stuck = True
+    assert _reach(node) == (None, 'not reset')
+    assert node.resets == 1 and [kind for kind, _ in node.ways] == ['straight']
+
+
+def test_the_planned_way_ends_where_the_pelvis_now_sees_the_grasp():
+    """With a world anchor and the pelvis 3 cm ahead, the planned goal is 3 cm nearer."""
+    node = _ReachNode(unstaged=True)
+    node.shift = np.array([0.03, 0.0, 0.0])
+    assert _reach(node)[0] == 'contact 0'
+    end = pose_to_matrix(PREGRASPS[0])
+    np.testing.assert_allclose(
+        node.ways[0][1], end[:3, 3] - APPROACH_BACK_M * end[:3, 2] - node.shift, atol=1e-9)
+
+
+@pytest.mark.parametrize('strict_depth', [False, True])
+def test_with_every_planned_way_refused_the_arm_never_moves(strict_depth):
+    """SAFETY: no straight way stands in for one the planner refused."""
+    node = _ReachNode(unstaged=True, refused=9)
+    contact, why = _reach(node, strict_depth=strict_depth)
+    assert contact is None and why.startswith("no planned way to a grasp of 'cube'")
+    assert 'goal brings a link near an obstacle' in why and 'step' not in why
+    assert [kind for kind, _ in node.ways] == ['planned', 'planned'] and node.resets == 0
 
 
 class _LeaveNode:
@@ -557,7 +704,9 @@ def test_a_staging_posture_not_reached_leaves_the_grasp_going_on_from_where_the_
     node = _StageNode(False)
     assert node._stage_or_stay('staging right', {}, gh) is None
     assert any('taken from where the hand is' in line for line in node.log.lines)
-    assert _StageNode(True)._stage_or_stay('staging right', {}, gh) is None
+    assert node._unstaged
+    node = _StageNode(True)
+    assert node._stage_or_stay('staging right', {}, gh) is None and not node._unstaged
     assert 'halted' in _StageNode(False, 'heartbeat lost')._stage_or_stay('staging right', {}, gh)
     node = _StageNode(False)
     node._last_plan_message = 'start is within 0.02 m of an obstacle'

@@ -226,3 +226,27 @@ def test_no_step_is_named_where_the_height_alone_is_out_of_reach(z, word):
     """An object on the floor or over the arm's reach stays out of it from everywhere."""
     said = grasp.too_far((0.6, 0.2, z), 'left', robot_profile('h12').grasp_reach)
     assert word in said and 'step dx=' not in said
+
+
+def test_the_outcome_keeps_the_pelvis_the_grasp_was_planned_from(monkeypatch):
+    """A place turns the grasp's heading with the robot, so the outcome carries this pose."""
+    monkeypatch.setattr(_Run, 'phase', lambda self, name, progress: name != 'lift')
+    planned_from = np.diag([-1.0, -1.0, 1.0, 1.0])
+    cands = SimpleNamespace(scores=[0.9], labels=['top'], closing_widths=[0.05])
+    node = _Node(0.28, None, closest='left')
+    kept = []
+    for name, answer in {
+            '_follow_pelvis': (node.found.obj_cloud, None, None, node.found.obj_cloud[0],
+                               planned_from),
+            'get_grasp_candidates': (cands, None),
+            '_snapshot_targets': SimpleNamespace(centroid_w=None),
+            '_reach_candidate': (grasp._Contact(0, 'pose_p', 'pose_w'), None),
+            '_pelvis_walked': None, 'robot_now': 0.0, 'close_gripper': True,
+            'get_clock': SimpleNamespace(sleep_for=lambda duration: None),
+            '_grip_check': (None, ''), '_bottom_in_hand': None, '_held_reach': None}.items():
+        setattr(node, name, lambda *a, _answer=answer, **k: _answer)
+    node.world_frame = 'camera_init'
+    node.object_memory.hold = lambda *a: kept.append(node._last_grasp_outcome)
+    node._leave_contact = lambda arm, obj: None
+    assert _grasp(node) == 'canceled'
+    assert kept[0].frame == 'camera_init' and kept[0].pelvis_w is planned_from

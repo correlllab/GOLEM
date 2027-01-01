@@ -13,14 +13,16 @@ sensor_msgs/PointCloud2 topics whose latest cloud every plan keeps the arms clea
 obstacle_inflations (m, one per topic) the radius around each of their points (half a voxel for
 an OctoMap's centres),
 obstacle_max_age (s of robot time, default 2.0) how old a cloud may be, and voxel_size,
-obstacle_padding, self_filter_padding, endpoint_clearance (m) and obstacle_region (pelvis frame,
+obstacle_padding, self_filter_padding, start_clearance (m) and obstacle_region (pelvis frame,
 m) the check's settings (voxel_obstacles.ObstacleSettings). Each plan transforms each topic's
 latest cloud into the pelvis frame through TF; a topic with no cloud yet, a cloud older than
 obstacle_max_age or stamped over MAX_CLOCK_LEAD ahead, or one TF cannot place refuses the plan
 (ERROR), so a plan never runs on less than the obstacles it was configured with. A pose goal
-out of reach plans to the closest pose the IK reached (PLANNED_APPROXIMATE) against the same
-clouds checked with no clearance around the targets, only around the grasp frames' start
-(ArmPlanner.plan_pose_goal).
+out of reach plans to the closest pose the IK reached (PLANNED_APPROXIMATE,
+ArmPlanner.plan_pose_goal) against the same clouds.
+
+SAFETY: what stands at a goal refuses it. A hand that is to touch something goes the last
+stretch without this planner.
 
 At start the node builds the robot's models in the config's clip range, then serves
 /plan_arm_trajectory (custom_ros_messages/PlanArmTrajectory), so the service appearing means
@@ -259,8 +261,8 @@ class PlannerServer(Node):
             padding=float(self.declare_parameter('obstacle_padding', defaults.padding).value),
             self_padding=float(self.declare_parameter(
                 'self_filter_padding', defaults.self_padding).value),
-            endpoint_clearance=float(self.declare_parameter(
-                'endpoint_clearance', defaults.endpoint_clearance).value),
+            start_clearance=float(self.declare_parameter(
+                'start_clearance', defaults.start_clearance).value),
             region=tuple(self.declare_parameter(
                 'obstacle_region', list(defaults.region)).value))
         self.obstacle_settings.check()
@@ -337,25 +339,17 @@ class PlannerServer(Node):
             sources = self.obstacle_sources()
             if 'targets' in parsed:
                 kind = 'pose goal (' + ', '.join(parsed['targets']) + ')'
-                goal_points = [target[:3, 3] for target in parsed['targets'].values()]
             else:
                 kind = 'joint goal (' + ', '.join(parsed['arms']) + ')'
-                goal_points = self.planner.grasp_positions(parsed['measured_q'], parsed['goal'])
             obstacles = self.planner.obstacle_checker(
-                sources, parsed['measured_q'], parsed['start'], goal_points,
-                self.obstacle_settings)
+                sources, parsed['measured_q'], parsed['start'], self.obstacle_settings)
             if obstacles is not None:
                 kind += ' among ' + ', '.join(obstacles.summary)
             if 'targets' in parsed:
-                # SAFETY: the closest attempts of a target out of reach keep no clearance
-                # around the targets, so the hand never ends in an obstacle that excused
                 plan = self.planner.plan_pose_goal(
                     parsed['measured_q'], parsed['start'], parsed['targets'], parsed['timing'],
                     ik_timeout=parsed['ik_timeout'], log=self.get_logger().info,
-                    obstacles=obstacles,
-                    approximate_obstacles=lambda: self.planner.obstacle_checker(
-                        sources, parsed['measured_q'], parsed['start'], [],
-                        self.obstacle_settings))
+                    obstacles=obstacles)
             else:
                 plan = self.planner.plan_joint_goal(
                     parsed['measured_q'], parsed['start'], parsed['goal'], parsed['timing'],

@@ -250,7 +250,7 @@ setting `start_position_verified:=true`.** This section covers the H1-2. See
 [The G1](#the-g1). Put the robot in Unitree's debug mode first, so that GOLEM is the only
 software commanding it. The onboard PC runs natively, without Docker. **Start the
 bringup inside `tmux` there**: a lost SSH connection ends it otherwise, and a standing
-robot goes limp. Don't press Ctrl-S in its terminal.
+robot falls ([Stopping the real H1-2](#stopping-the-real-h1-2)). Don't press Ctrl-S in its terminal.
 
 ```bash
 export ROS_DOMAIN_ID=0
@@ -303,6 +303,29 @@ Without the desktop or its cable the robot stops walking and stands.
 `bag_name:=<name>` on `h12_desktop.launch.py` also records the robot's state, commands, motion
 and log to `core_ws/src/golem_sys_id/bags/<name>` until Ctrl-C, without pictures or point
 clouds. Nothing starts if that bag exists: give each start its own name.
+
+### Stopping the real H1-2
+
+**The gantry must carry the robot before you stop any of its software.** No way of stopping it
+lowers a standing robot safely:
+
+| What ends | What the robot does |
+|---|---|
+| The leg or whole-body controller alone (Ctrl-C, kill or crash) | It freezes: the last stiff joint targets stay active and nothing balances it, until the estop latches (the box, or a joint beyond its limits as the robot falls). With `lmg_real` that is the whole body, with `h12_real` the legs. |
+| The arm controller of `h12_real` alone | Stopped with Ctrl-C, the arms and the torso joint go limp; killed, they freeze. The legs go on. |
+| `golem_safety`, or the whole bringup (Ctrl-C, a closed terminal, a lost SSH connection) | Commands stop, and `golem_safety` sends no zero command. In one recording the motors held for 0.22 s, then the legs folded. Don't rely on that time. **The estop box no longer reaches the motors through GOLEM.** |
+| The estop, while the bringup runs | Every motor gets zero gains: the robot goes limp at once. |
+
+1. Stop walking, and end every skill and arm goal.
+2. Tighten the gantry until it can carry the robot, the estop in hand and everybody clear. What
+   the policy does with the feet off the floor is not measured.
+3. Press the estop. Wait until the robot is limp.
+4. Only then Ctrl-C the bringup.
+
+If a controller ends while the robot stands, it can tip over at any moment. Keep clear, take its
+weight with the gantry, then press the estop. Don't start the controller again under it: it first
+drives the joints to its start pose. With the robot on the gantry, Ctrl-C the old bringup, release
+the estop, check the start pose again and start the whole bringup and the desktop launch anew.
 
 ## The G1
 

@@ -170,9 +170,9 @@ class StateWatch:
     """
     Judge /lowstate, the robot's own state.
 
-    /joint_states cannot show a robot that froze: joint_state_publisher repeats the last
-    /lowstate with new stamps. The tick has to advance; by how much differs between the robot,
-    whose tick counts ms, and Isaac, whose counts publishes.
+    /joint_states stops with /lowstate, but cannot show a robot that froze: a /lowstate that
+    goes on with the same tick is republished with new stamps. The tick has to advance; by how
+    much differs between the robot, whose tick counts ms, and Isaac, whose counts publishes.
     """
 
     def __init__(self):

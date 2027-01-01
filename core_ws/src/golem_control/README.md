@@ -47,7 +47,7 @@ Readiness check: wait for `/control/state` to report `holding` / `waiting_confir
 | `/control/confirm_engage` | `std_srvs/Trigger` | Srv | Operator confirmation to engage policy once settled |
 | `/grasp_frame_target` | `custom_ros_messages/action/GraspFrameTarget` | Action | Direct pose tracking (`left`, `right`, `timeout`; `REACHED`, `NOT_REACHED`, `CANCELED`, `FAILED`) |
 | `/left_grasp_frame_pose`, `/right_grasp_frame_pose` | `geometry_msgs/PoseStamped` (25 Hz) | Pub | Measured grasp-frame poses in `pelvis` frame |
-| `/joint_states` | `sensor_msgs/JointState` (100 Hz) | Pub | Body joint angles from `joint_state_publisher` |
+| `/joint_states` | `sensor_msgs/JointState` (100 Hz) | Pub | Body joint angles from `joint_state_publisher`; silent before the first `/lowstate` and while the newest is over 0.1 s old |
 | `/elastic_band/toggle` | `std_srvs/Trigger` | Cli | Sim-only elastic band release (called at most once) |
 
 **Goals that follow each other.** A newer `/grasp_frame_target` goal for at least the running one's arms replaces it, and the arms go on without a stop. The old goal ends `NOT_REACHED` with the message `replaced by a newer goal`. The whole-body node replaces it once the new goal's joint solution is found. A goal that cannot run (or, in the whole-body node, has no solution) ends `FAILED`, and the running one goes on. A goal for the other arm alone, or for one of the two arms that move, waits its turn. Canceling the newest goal stops the arms.

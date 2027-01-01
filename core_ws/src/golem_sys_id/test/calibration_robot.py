@@ -123,7 +123,7 @@ class FakeRobot:
         self.node = rclpy.create_node('fake_robot', context=self.context)
         self.world = World()
         self.beat, self.beating, self.moving, self.tf_on = True, True, False, True
-        # the state's messages, their tick, and /joint_states, which outlives a frozen state
+        # the state's messages, their tick, and /joint_states, which outlives a frozen tick
         self.state, self.ticking, self.joints_on = state, True, True
         self.odometry = odometry
         self.angle, self.tick = 0.0, 0

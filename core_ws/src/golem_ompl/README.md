@@ -60,9 +60,7 @@ torso/waist + both arms), built at start in the config's clip range:
   of reach), each seed's last attempt is tried instead, least error first (the solver's
   linear error over 1 mm plus angular error over 0.01 rad), and the first the planner finds a
   path to is returned as `PLANNED_APPROXIMATE` with each arm's remaining error. These go
-  through every check below, but the obstacle check keeps no clearance around the targets
-  (Obstacles, step 2), so the hand never ends inside something the target's clearance
-  excused. OMPL's own approximate paths stay refused: a path either reaches its goal
+  through every check below. OMPL's own approximate paths stay refused: a path either reaches its goal
   configuration or fails.
 - The planner's. One `ReducedJointPlanner` over `upper_joints` checks the joint limits,
   self-collision (the robot's sphere model, always following the torso/waist), the observed
@@ -86,9 +84,11 @@ each cloud into the pelvis frame and `ObstacleChecker`:
 
 1. drops the points on the robot: within any collision sphere's radius plus
    `self_filter_padding` (0.05 m) at the measured pose;
-2. drops the points within `endpoint_clearance` (0.12 m) of either grasp frame at the start and
-   at the goal, so a hand may start on, and end at, the object it grasps. A pose goal out of
-   reach plans its closest attempts against a second checker that clears only the start;
+2. drops the points within `start_clearance` (0.12 m) of either grasp frame at the start, so a
+   hand may start on the object it holds. **Nothing is dropped at a goal:** what stands there
+   refuses it, for a hand about 0.12 m from a camera point and 0.17 m from an OctoMap centre. To
+   touch something, plan to a pose clear of it and go the last stretch without the planner, as
+   `golem_skills`' grasp and place do;
 3. voxelises the rest at `voxel_size` (0.04 m) within `obstacle_region` (pelvis frame,
    default x -0.6..1.4, y -1.4..1.4, z -1.2..1.4 m), one grid per topic;
 4. refuses any arm pose (a waypoint, a sample between waypoints, an OMPL state) that brings an

@@ -368,6 +368,52 @@ def test_the_node_plans_a_target_out_of_reach_to_the_closest_pose(ros, planners)
     assert response.right_error_m == response.right_error_rad == 0.0
 
 
+def raised(planner, q):
+    """Return the left hand's target once the shoulder lifts it over 0.17 m from body q."""
+    lifted = q.copy()
+    lifted[planner.profile.body_joints.index('left_shoulder_pitch_joint')] -= 0.6
+    targets = targets_of(planner, lifted, shift=(0.0, 0.0, 0.0))
+    start = planner.grasp_positions(q, q[planner.arm_mask])[0]
+    assert np.linalg.norm(targets['left'][:3, 3] - start) > 0.17
+    return targets
+
+
+@pytest.mark.parametrize('joint_goal', [False, True])
+@pytest.mark.parametrize('robot', ['h12', 'g1'])
+def test_an_obstacle_at_the_goal_is_never_overlooked(ros, planners, monkeypatch, robot,
+                                                     joint_goal):
+    """SAFETY: a small thing exactly where a hand is to go refuses the goal, naming it."""
+    server = server_of(ros, robot)
+    planner = planners(robot)
+    q = body_q(planner, START[robot])
+    targets = raised(planner, q)
+    request = make_request(planner, q, targets=targets)
+    free = call(ros, request)
+    assert free.outcome == PlanArmTrajectory.Response.PLANNED, free.message
+    if joint_goal:
+        solution = dict(zip(free.goal.name, free.goal.position))
+        request = make_request(planner, q, goal={
+            name: solution[name] for name in planner.arm_joint_names['left']})
+    there = targets['left'][None, :3, 3]
+    monkeypatch.setattr(server, 'obstacle_sources', lambda: [('/cloud', there, 0.0)])
+    response = call(ros, request)
+    assert response.outcome == PlanArmTrajectory.Response.NO_PATH, response.message
+    assert 'goal brings left_' in response.message and 'obstacle (/cloud)' in response.message
+
+
+@pytest.mark.parametrize('robot', ['h12', 'g1'])
+def test_what_a_hand_holds_at_the_start_does_not_block_it(ros, planners, monkeypatch, robot):
+    """Points at the hand's start, such as the object it holds, leave the way free."""
+    server = server_of(ros, robot)
+    planner = planners(robot)
+    q = body_q(planner, START[robot])
+    held = planner.grasp_positions(q, q[planner.arm_mask])[:1] + [0.0, 0.0, -0.10]
+    monkeypatch.setattr(server, 'obstacle_sources', lambda: [('/cloud', held, 0.0)])
+    request = make_request(planner, q, targets=raised(planner, q))
+    response = call(ros, request)
+    assert response.outcome == PlanArmTrajectory.Response.PLANNED, response.message
+
+
 @pytest.mark.parametrize('age, refusal', [
     (0.0, None), (1.9, None), (2.1, 'is 2.1 s old'),
     (-0.48, None),  # the largest lead measured, robot against desktop

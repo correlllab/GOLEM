@@ -1,7 +1,7 @@
 """Check the obstacle check: the voxel grid, the arm spheres and plans among obstacles.
 
 The grid answers box queries exactly at voxel resolution; the arm spheres are the ones the IK
-joints move; the robot's own points and those at an arm's start and goal are dropped; a plan
+joints move; the robot's own points and those at an arm's start are dropped; a plan
 whose direct path runs through an obstacle goes around it or fails naming it, and every
 waypoint of a returned path is clear of it.
 """
@@ -139,8 +139,7 @@ def test_a_plan_keeps_off_an_obstacle_on_its_direct_path(planners, robot):
              if spheres.arm[i] and link.startswith('right_')]
     center = spheres.centers(halfway)[right].mean(axis=0)
     obstacles = planner.obstacle_checker(
-        [('cloud', cube(center), 0.0)], measured, start,
-        planner.grasp_positions(measured, goal), SETTINGS)
+        [('cloud', cube(center), 0.0)], measured, start, SETTINGS)
     assert obstacles.failure(halfway, 'halfway')
 
     plan = planner.plan_joint_goal(measured, start, goal, timing, arms=['right'],
@@ -171,8 +170,7 @@ def test_a_goal_inside_an_obstacle_fails(planners, robot):
     elbow = [i for i, link in enumerate(spheres.links)
              if spheres.arm[i] and link.startswith('right_') and 'elbow' in link][0]
     obstacles = planner.obstacle_checker(
-        [('cloud', cube(spheres.centers(goal_q)[elbow]), 0.0)], measured, start,
-        planner.grasp_positions(measured, goal), SETTINGS)
+        [('cloud', cube(spheres.centers(goal_q)[elbow]), 0.0)], measured, start, SETTINGS)
     config = planner_config_of(planner.config)
     plan = planner.plan_joint_goal(measured, start, goal,
                                    (config.dt, config.moving_speed, 5.0, 1.0),

@@ -3,8 +3,8 @@
 The planner node turns each obstacle cloud (the SLAM OctoMap's occupied centres, the head
 camera's depth points) into points in the pelvis frame and hands them here once per plan.
 ObstacleChecker drops the points on the robot itself (within its collision spheres at the
-measured pose, padded) and near the arms' start and goal grasp frames (so a hand may start on,
-and end at, the object it grasps), voxelises the rest per source, and then answers, for each
+measured pose, padded) and near the arms' start grasp frames (so a hand may start on the object
+it holds), voxelises the rest per source, and then answers, for each
 arm pose the planner tries, whether an arm sphere comes within its radius plus a padding (plus
 the source's inflation) of an obstacle point. The voxel grid finds the spheres whose cube may
 hold one, and the exact distances to the points in that cube decide.
@@ -43,8 +43,8 @@ class ObstacleSettings:
     padding: float = 0.03
     # points within a body sphere's radius plus this, at the measured pose, are the robot
     self_padding: float = 0.05
-    # points within this of an arm's grasp frame at its start or goal are ignored
-    endpoint_clearance: float = 0.12
+    # points within this of an arm's grasp frame at its start are ignored
+    start_clearance: float = 0.12
     # (x min, x max, y min, y max, z min, z max): the volume voxelised around the pelvis
     region: tuple = (-0.6, 1.4, -1.4, 1.4, -1.2, 1.4)
 
@@ -55,7 +55,7 @@ class ObstacleSettings:
                              f'({self.padding}), or the measured pose could be in collision')
         if not self.voxel_size > 0.0:
             raise ValueError(f'voxel_size must be positive, not {self.voxel_size}')
-        for name in ('padding', 'self_padding', 'endpoint_clearance'):
+        for name in ('padding', 'self_padding', 'start_clearance'):
             value = getattr(self, name)
             if not (np.isfinite(value) and value >= 0.0):
                 raise ValueError(f'{name} must be finite and not negative, not {value}')
@@ -170,7 +170,7 @@ class ObstacleChecker:
 
         spheres: an ArmSpheres; sources: [(name, (N, 3) points in the pelvis frame, inflation
         m)], the inflation added around each point (half a voxel for an OctoMap's centres);
-        measured_q: rad per body joint; clear_points: (P, 3) m, the grasp frames' start and goal
+        measured_q: rad per body joint; clear_points: (P, 3) m, the grasp frames' start
         positions; settings: ObstacleSettings.
         """
         settings.check()
@@ -188,7 +188,7 @@ class ObstacleChecker:
                     keep &= np.sum((points - center) ** 2, axis=1) > radius ** 2
                 for center in clear_points:
                     keep &= (np.sum((points - center) ** 2, axis=1)
-                             > (settings.endpoint_clearance + inflation) ** 2)
+                             > (settings.start_clearance + inflation) ** 2)
             grid = VoxelGrid(points[keep], settings.voxel_size, settings.region)
             self.grids.append((name, grid, float(inflation)))
             self.summary.append(f'{name}: {grid.count} voxels')

@@ -129,9 +129,9 @@ struct Event
 // Events. engage_refused, input_engaged, input_quiet, input_resumed, state_quiet,
 // state_resumed, gain_clipped, torque_bounded, torque_bound_paused, torque_bound_resumed,
 // torque_bound_summary and estop_command_written are one JSON object each: keys
-// sorted, ", " and ": " separators, and numbers as Python's json module writes them, times
-// rounded to 4 decimals. The other events are plain text. Raising an event never throws: an
-// event that cannot be built is dropped.
+// sorted, ", " and ": " separators, and numbers to 9 digits, times rounded to 4 decimals.
+// The other events are plain text. Raising an event never throws: an event that cannot be
+// built is dropped.
 //
 // Threads: one thread calls every method, except estopped() and relay_ready(), which any
 // thread may call.

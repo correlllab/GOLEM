@@ -886,9 +886,8 @@ TEST(Log, OneSamplePerLowstateOnTheBodySlots)
   EXPECT_EQ(g1_sample->kd_cmd.size(), 29U);
 }
 
-// gain_clipped is the JSON object with sorted keys and Python-formatted numbers, once per
-// joint and gain.
-TEST(Events, GainClippedIsTheOldJson)
+// gain_clipped is the JSON object with sorted keys, once per joint and gain.
+TEST(Events, GainClippedIsJson)
 {
   struct Case
   {
@@ -902,18 +901,18 @@ TEST(Events, GainClippedIsTheOldJson)
   };
   const std::vector<Case> cases = {
     {g1(), "sim_split", Input::Upper, 20, "kp", 300.1F,
-      "{\"commanded\": 300.1000061035156, \"event\": \"gain_clipped\", \"gain\": \"kp\", "
-      "\"joint\": \"left_wrist_pitch_joint\", \"max\": 200.0, \"source\": \"split_mode_upper\"}"},
+      "{\"commanded\": 300.100006, \"event\": \"gain_clipped\", \"gain\": \"kp\", "
+      "\"joint\": \"left_wrist_pitch_joint\", \"max\": 200, \"source\": \"split_mode_upper\"}"},
     {h12(), "relax_safety_split", Input::Lower, 3, "kd", 31.5F,
       "{\"commanded\": 31.5, \"event\": \"gain_clipped\", \"gain\": \"kd\", "
-      "\"joint\": \"left_knee_joint\", \"max\": 30.0, \"source\": \"split_mode_lower\"}"},
+      "\"joint\": \"left_knee_joint\", \"max\": 30, \"source\": \"split_mode_lower\"}"},
     {h12(), "relax_safety_split", Input::Upper, 20, "kd", 1e20F,
-      "{\"commanded\": 1.0000000200408773e+20, \"event\": \"gain_clipped\", \"gain\": \"kd\", "
-      "\"joint\": \"right_shoulder_pitch_joint\", \"max\": 30.0, "
+      "{\"commanded\": 1.00000002e+20, \"event\": \"gain_clipped\", \"gain\": \"kd\", "
+      "\"joint\": \"right_shoulder_pitch_joint\", \"max\": 30, "
       "\"source\": \"split_mode_upper\"}"},
     {h12(), "default_safety_full", Input::Full, 26, "kp", 600.0F,
-      "{\"commanded\": 600.0, \"event\": \"gain_clipped\", \"gain\": \"kp\", "
-      "\"joint\": \"right_wrist_yaw_joint\", \"max\": 500.0, \"source\": \"full_body_mode\"}"},
+      "{\"commanded\": 600, \"event\": \"gain_clipped\", \"gain\": \"kp\", "
+      "\"joint\": \"right_wrist_yaw_joint\", \"max\": 500, \"source\": \"full_body_mode\"}"},
   };
   for (const Case & c : cases) {
     SCOPED_TRACE(c.text);
@@ -932,7 +931,7 @@ TEST(Events, GainClippedIsTheOldJson)
     EXPECT_EQ(
       keys_of(e),
       (std::vector<std::string>{"commanded", "event", "gain", "joint", "max", "source"}));
-    EXPECT_EQ(e["commanded"].as<double>(), static_cast<double>(c.commanded));
+    EXPECT_EQ(e["commanded"].as<float>(), c.commanded);
     EXPECT_EQ(e["gain"].as<std::string>(), c.gain);
     EXPECT_EQ(e["joint"].as<std::string>(), c.profile.joints[c.slot].name);
   }
@@ -940,7 +939,7 @@ TEST(Events, GainClippedIsTheOldJson)
 
 // estop_command_written is raised once, after the step that writes the estop command, with
 // its times in ms; a hardware estop adds trigger_to_action_ms.
-TEST(Events, EstopReportIsTheOldJsonAfterTheCommand)
+TEST(Events, EstopReportIsJsonAfterTheCommand)
 {
   // Built only once the step after the latch has handed its command back.
   H12Split rig;

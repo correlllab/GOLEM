@@ -50,6 +50,8 @@ Readiness check: wait for `/control/state` to report `holding` / `waiting_confir
 | `/joint_states` | `sensor_msgs/JointState` (100 Hz) | Pub | Body joint angles from `joint_state_publisher`; silent before the first `/lowstate` and while the newest is over 0.1 s old |
 | `/elastic_band/toggle` | `std_srvs/Trigger` | Cli | Sim-only elastic band release (called at most once) |
 
+**Whole-body policies that walk to poses.** An export with a `waypoint` block holds a policy whose legs see the way left to a pose instead of a velocity. Both velocity topics drive it like any other: the node keeps the goal velocity / gain ahead, which needs no odometry, and holds the order to the export's `command_ranges` and the block's top speeds. No topic takes a pose yet. At zero velocity it stands and shows no way left: a robot pushed away doesn't walk back. **Not released for the real robot:** whether such a policy stands safely like this is not settled. Keys and arithmetic: `controllers/waypoint.py`.
+
 **Goals that follow each other.** A newer `/grasp_frame_target` goal for at least the running one's arms replaces it, and the arms go on without a stop. The old goal ends `NOT_REACHED` with the message `replaced by a newer goal`. The whole-body node replaces it once the new goal's joint solution is found. A goal that cannot run (or, in the whole-body node, has no solution) ends `FAILED`, and the running one goes on. A goal for the other arm alone, or for one of the two arms that move, waits its turn. Canceling the newest goal stops the arms.
 
 ## 4. Configuration

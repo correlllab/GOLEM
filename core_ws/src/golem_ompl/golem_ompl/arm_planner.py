@@ -18,9 +18,8 @@ torso/waist angle on every plan.
 
 When no IK seed converges for a pose goal (a target out of reach), the goal is planned instead
 to the closest pose the IK reached: the seeds' last attempts in order of least error, the first
-the planner reaches ('planned_approximate', with each arm's remaining error). SAFETY: those
-plans keep off obstacles with no clearance around the requested targets, so the hand cannot
-end inside an obstacle the target's clearance excused.
+the planner reaches ('planned_approximate', with each arm's remaining error). SAFETY: no
+obstacle at a target is excused, in any plan.
 """
 from dataclasses import dataclass, fields, replace
 
@@ -341,21 +340,19 @@ class ArmPlanner:
         return np.array([self.plan_model.get_frame_transformation_body(frame, body_q)[:3, 3]
                          for frame in self.grasp_frames.values()])
 
-    def obstacle_checker(self, sources, measured_q, start, goal_points, settings):
+    def obstacle_checker(self, sources, measured_q, start, settings):
         """Return an ObstacleChecker for one plan; None when sources is None (no check).
 
         sources: [(name, (N, 3) points in the pelvis frame, inflation m)]; measured_q: rad per
-        body joint; start: rad per arm_joint or upper_joint; goal_points: (P, 3) m, the grasp
-        frames' goal positions. The grasp frames at start and at goal_points are kept clear.
+        body joint; start: rad per arm_joint or upper_joint, whose grasp frames are kept clear.
         """
         if sources is None:
             return None
-        clear = list(self.grasp_positions(measured_q, start))
-        clear.extend(np.asarray(goal_points, dtype=float).reshape(-1, 3))
-        return ObstacleChecker(self.spheres, sources, measured_q, clear, settings)
+        return ObstacleChecker(self.spheres, sources, measured_q,
+                               self.grasp_positions(measured_q, start), settings)
 
     def plan_pose_goal(self, measured_q, start, targets, timing, ik_timeout=None, log=None,
-                       obstacles=None, approximate_obstacles=None):
+                       obstacles=None):
         """Return an ArmPlan to an IK solution of targets ({arm: 4x4 in the pelvis frame}).
 
         start: rad per upper_joint (torso/waist participates in IK and OMPL) or per arm_joint
@@ -401,18 +398,12 @@ class ArmPlanner:
         if 'result' in planned:
             return self._arm_plan(planned['result'], include_torso, planned['seed'])
         return self._plan_closest(measured_q, start_upper, targets, active_mask, include_torso,
-                                  log, obstacles, approximate_obstacles)
+                                  log)
 
     def _plan_closest(self, measured_q, start_upper, targets, active_mask, include_torso,
-                      log, obstacles, approximate_obstacles):
+                      log):
         """Return an ArmPlan to the closest IK attempt the planner reaches (plan_pose_goal)."""
         mask = self.ik_model.reduced_mask
-        self.planner.obstacles = None
-        if obstacles is not None and approximate_obstacles is not None:
-            self.planner.obstacles = approximate_obstacles()
-        elif obstacles is not None:
-            raise ValueError('an obstacle check needs approximate_obstacles for the closest '
-                             "attempts: the goal's clearance must not excuse them")
         reasons = []
         for attempt in self.ik_solver.attempts_by_error():
             goal_upper = self._to_upper(measured_q, attempt.q[mask])
@@ -426,8 +417,7 @@ class ArmPlanner:
                                f'{result.reason}; the target is out of reach, the path ends '
                                f'at the closest pose the IK reached ({text} from the target)',
                                attempt.seed_name, errors)
-            # 'closest pose', not the planner's 'goal': golem_skills reads 'goal brings ...
-            # obstacle' as an obstacle at the requested goal itself (its goal_blocked)
+            # 'closest pose', not the planner's 'goal': the obstacle is not at the requested goal
             reason = result.reason.replace('goal ', 'closest pose ', 1)
             reasons.append(f"'{attempt.seed_name}': {reason}")
             if log is not None:

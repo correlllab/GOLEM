@@ -44,7 +44,7 @@ def cloud_around(planner, seed):
     points = points[np.random.default_rng(seed).choice(len(points), 60, replace=False)]
     return planner.obstacle_checker([('near', points[:30], 0.0), ('coarse', points[30:], 0.05)],
                                     measured, measured[planner.upper_index],
-                                    np.empty((0, 3)), ObstacleSettings())
+                                    ObstacleSettings())
 
 
 def plain_path_failure(planner, path):

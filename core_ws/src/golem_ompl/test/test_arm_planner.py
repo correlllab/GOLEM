@@ -6,8 +6,8 @@ planner config of the controller config at the controller's acceleration limit. 
 takes the first converged seed the planner reaches; the moving arms alone move; a new position
 range narrows both models and rebuilds the planner; a robot without a self-collision model is
 refused; and malformed requests are refused before any planning. A target out of reach plans
-to the closest IK attempt the planner reaches, least error first, keeping off obstacles that
-the target's clearance would have excused, and fails when the planner reaches none.
+to the closest IK attempt the planner reaches, least error first, keeping off obstacles, and
+fails when the planner reaches none.
 """
 from dataclasses import replace
 
@@ -294,8 +294,8 @@ def with_arms(planner, measured_q, arm_q):
     return q
 
 
-# targets out of reach whose closest attempt ends within the obstacle check's 0.12 m target
-# clearance: each robot's start pose, the grasp frames shifted forward (m)
+# targets out of reach whose closest attempt ends within 0.12 m of them: each robot's start
+# pose, the grasp frames shifted forward (m)
 OUT_OF_REACH = {'h12': (0.6, 0.0, 0.0), 'g1': (0.2, 0.0, 0.0)}
 
 
@@ -365,12 +365,10 @@ def test_closest_attempts_the_planner_refuses_end_without_a_plan(planners, robot
 
 
 @pytest.mark.parametrize('robot', ROBOTS)
-def test_the_closest_pose_keeps_off_obstacles_the_targets_clearance_excuses(planners, robot):
-    """SAFETY: an obstacle at the closest pose's hand, within the target's clearance, refuses it.
+def test_the_closest_pose_keeps_off_obstacles(planners, robot):
+    """SAFETY: an obstacle at the closest pose's hand, near a target out of reach, refuses it.
 
-    With the plan's own checker (the target's clearance) the hand could end on it; the closest
-    attempts are checked without that clearance, so the plan ends elsewhere or not at all, and
-    never with an arm sphere at the obstacle.
+    The plan ends elsewhere or not at all, and never with an arm sphere at the obstacle.
     """
     from golem_ompl.voxel_obstacles import ObstacleSettings
     planner = planners(robot)
@@ -380,32 +378,20 @@ def test_the_closest_pose_keeps_off_obstacles_the_targets_clearance_excuses(plan
     free = planner.plan_pose_goal(measured_q, start, targets, timing(planner), ik_timeout=0.5)
     assert free.outcome == 'planned_approximate', free.message
     hand = planner.grasp_positions(measured_q, free.path[-1])[0]
-    target = targets['left'][:3, 3]
-    settings = ObstacleSettings()
-    assert np.linalg.norm(hand - target) < settings.endpoint_clearance
-    sources = [('cloud', hand[None, :], 0.0)]
-    goal_points = [target]
-
-    def checker(points):
-        """Return the checker of the cloud clearing the start's grasp frames and points."""
-        return planner.obstacle_checker(sources, measured_q, start, points, settings)
-    excused = checker(goal_points)
-    assert excused.failure(with_arms(planner, measured_q, free.path[-1]), 'goal') == ''
-    strict = checker([])
-    assert 'obstacle' in strict.failure(with_arms(planner, measured_q, free.path[-1]), 'goal')
+    assert np.linalg.norm(hand - targets['left'][:3, 3]) < 0.12
+    checker = planner.obstacle_checker(
+        [('cloud', hand[None, :], 0.0)], measured_q, start, ObstacleSettings())
+    assert 'obstacle' in checker.failure(with_arms(planner, measured_q, free.path[-1]), 'goal')
     plan = planner.plan_pose_goal(measured_q, start, targets, timing(planner), ik_timeout=0.5,
-                                  obstacles=excused, approximate_obstacles=lambda: strict)
+                                  obstacles=checker)
     if plan.outcome == 'planned_approximate':
         assert not np.allclose(plan.path[-1], free.path[-1])
         for waypoint in plan.path:
-            assert strict.failure(with_arms(planner, measured_q, waypoint), 'waypoint') == ''
+            assert checker.failure(with_arms(planner, measured_q, waypoint), 'waypoint') == ''
     else:
         assert plan.outcome == 'no_ik_solution', plan.message
-        # golem_skills' goal_blocked must not read it as an obstacle at the requested goal
+        # the message must not read as an obstacle at the requested goal
         assert 'closest pose brings' in plan.message and 'goal brings' not in plan.message
-    with pytest.raises(ValueError, match='approximate_obstacles'):
-        planner.plan_pose_goal(measured_q, start, targets, timing(planner), ik_timeout=0.2,
-                               obstacles=excused)
 
 
 # rad, the H1-2's torso, left arm and right arm: where the joint solution of a goal inside the

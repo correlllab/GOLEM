@@ -1665,7 +1665,8 @@ class SkillsBase(SkillClients, Perception, PelvisWatch, Node):
 
         With `world_pose` None (no world anchor: navigation or odometry down),
         or when the world TF drops mid-servo, it makes ONE direct pelvis-frame
-        move to `fallback_pose` without drift compensation.
+        move to `fallback_pose` without drift compensation and returns that
+        move's result: a caller that then opens or closes checks the halt itself.
 
         `progress_min` (m, or None): a drift fix that leaves the world error no
         more than this below the best so far ends the drift fixes, best-effort:

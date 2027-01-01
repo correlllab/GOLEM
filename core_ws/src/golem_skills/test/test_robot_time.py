@@ -10,7 +10,7 @@ import threading
 import time
 
 from golem_skills.actions import clients
-from golem_skills.actions.execution import GoalRun, MotionRun
+from golem_skills.actions.execution import clear_halts, GoalRun, MotionRun
 from golem_skills.base import SkillsBase
 from custom_ros_messages.action import SkillFrontierExplore, SkillGrasp
 import pytest
@@ -192,11 +192,23 @@ def test_a_sim_time_wait_ends_at_shutdown_with_clock_stopped(sim):
     assert not waiter.is_alive() and outcome == [None]
 
 
-def test_exploration_preserves_motion_halts_and_uses_its_own_clock(real):
-    """An exploration goal must neither clear motion halts nor inherit a stance warning."""
+def test_a_new_goal_ends_the_last_skills_halts_and_not_the_estops(real):
+    """SAFETY: only what the last skill latched goes; the estop's halt is the node's for life."""
     node, steady = real
-    node._arm_halt_reason = 'halted'
-    node._stance_halt = 'stance warning'
+    node._arm_halt_reason, node._slid, node._stance_halt = 'halted', 'slid', 'stance warning'
+    node._monotonic = steady
+    node._last_beat = node._last_leg_reading = steady()
+    assert node.arm_halt_reason() == 'halted'
+    clear_halts(node)
+    assert node.arm_halt_reason() is None and node._stance_halt is None
+    node._on_safety_heartbeat(Bool(data=False))
+    clear_halts(node)
+    assert 'estop latched' in node.arm_halt_reason()
+
+
+def test_exploration_uses_its_own_clock(real):
+    """An exploration's timeout counts the clock it is given, not robot time."""
+    node, steady = real
     goal = FakeSkillGoal(0)
     now = [0.0]
     run = GoalRun(node, goal, SkillFrontierExplore, lambda: now[0], timeout=1.0)
@@ -205,5 +217,3 @@ def test_exploration_preserves_motion_halts_and_uses_its_own_clock(real):
     now[0] = 2.0
     assert not run.check()
     assert goal.aborted and run.result.message == 'skill timeout'
-    assert node._arm_halt_reason == 'halted'
-    assert node._stance_halt == 'stance warning'

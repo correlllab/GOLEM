@@ -12,8 +12,9 @@ H1-2 counterpart of tests/g1/test_sim_explore.py, built on test_sim_stack.py.
           and golem_skills from h12_desktop.launch.py: calls
           /control/confirm_engage, as the operator does on the robot, and waits
           until the policy node has released the sim's elastic band, Nav2 is active and
-          /skill/frontier_explore is served, stands STAND_S, sends one SkillFrontierExplore goal (timeout EXPLORE_TIMEOUT_S, the
-          explorer's defaults otherwise) and waits for its result; records what the stack
+          /skill/frontier_explore is served, stands STAND_S, confirms a workspace polygon round the
+          robot as the operator does (the explorer refuses to walk without one), sends one
+          SkillFrontierExplore goal (timeout EXPLORE_TIMEOUT_S, the explorer's defaults otherwise) and waits for its result; records what the stack
           test's drive records (drive.npz) plus every /map (maps.npz), map -> pelvis at
           MAP_POSE_PERIOD_S (drive.npz map_pelvis) and the explorer's feedback and result
           (events.json).
@@ -255,7 +256,7 @@ def run_drive(out):
                                  confirm_service="/control/confirm_engage") and d.wait_nav()
                 and d.wait_explorer()):
             d.spin_for(STAND_S)
-            ok = d.explore()
+            ok = d.confirm_workspace() and d.explore()
             d.spin_for(SETTLE_S)
         return 0 if ok else 1
     finally:
@@ -276,7 +277,7 @@ class Report(stack_test.Report):
     def stack_up(self):
         """Check the band was released, Nav2 came up and the explorer was served before the goal; return the release."""
         release = self.release()
-        missing = [n for n in ("band_released", "nav_active", "explorer_up", "explore_sent") if n not in self.events]
+        missing = [n for n in ("band_released", "nav_active", "explorer_up", "workspace_ready", "explore_sent") if n not in self.events]
         if release is None or missing:
             self.check("stack up", False, ("the sim's elastic band was never released; " if release is None else "")
                        + (f"no {missing} mark: see drive.log and launch.log" if missing else ""))

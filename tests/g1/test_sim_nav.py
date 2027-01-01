@@ -78,6 +78,9 @@ import test_sim_bringup as bringup_test  # noqa: E402  (the recorder and the rep
 # The goal, from the sim's geometry.
 GRID_RES = 0.05  # m
 GRID_HALF = 5.0  # m around the spawn
+# m from the robot to each side of the workspace the exploration tests confirm: past the reachable
+# floor by more than Nav2 keeps the robot's centre from its edge (about 1.2 m)
+WORKSPACE_HALF = GRID_HALF + 3.0
 GOAL_Z = (0.02, 1.40)  # m: what the walking robot (1.32 m tall) can touch
 GOAL_DISTANCE = (2.0, 2.5, 3.0)  # m from the spawn's pelvis: min, preferred, max
 GOAL_CLEARANCE = 1.0  # m to the nearest occupied cell (footprint 0.5 m + a 0.5 m margin)
@@ -551,6 +554,51 @@ class SimDriver:
             for _ in range(20):
                 self.spin()
         self.mark("band_timeout")
+        return False
+
+    def confirm_workspace(self, half=WORKSPACE_HALF, timeout=60.0):
+        """Confirm a square workspace round the robot, as the operator does in RViz; return whether it is ready.
+
+        Clicks the corners `half` m to each side of the robot, along the map's axes, and calls
+        /workspace/confirm once a second until the node takes them; ready once the planner's costmap
+        shows them. `timeout` is s of wall time.
+        """
+        from geometry_msgs.msg import PointStamped
+        from std_msgs.msg import String
+        from std_srvs.srv import Trigger
+        end = time.time() + timeout
+        states = []
+        listener = self.node.create_subscription(String, "/workspace/state", states.append, 1)
+        clicks = self.node.create_publisher(PointStamped, "/clicked_point", 10)
+        confirm = self.node.create_client(Trigger, "/workspace/confirm")
+        place = None
+        while place is None or not clicks.get_subscription_count() or not confirm.service_is_ready():
+            if time.time() > end:
+                self.mark("workspace_timeout", message="no workspace node, or no map -> base_footprint")
+                return False
+            self.spin()
+            place = self.lookup("map", "base_footprint")
+        x, y = _tf_parts(place)[1:3]
+        for dx, dy in ((-half, -half), (half, -half), (half, half), (-half, half)):
+            corner = PointStamped()
+            corner.header.frame_id = "map"
+            corner.point.x, corner.point.y = x + dx, y + dy
+            clicks.publish(corner)
+        self.spin_for(1.0)  # the clicks reach the node on another way than the call
+        confirmed, message = False, "no answer"
+        while time.time() < end:
+            if not confirmed:
+                response = self.wait_future(confirm.call_async(Trigger.Request()), 5.0)
+                if response is not None:
+                    confirmed, message = response.success, response.message
+            self.spin_for(1.0)
+            state = json.loads(states[-1].data) if states else {}
+            if confirmed and state.get("ready"):
+                self.node.destroy_subscription(listener)
+                corners = len(state["workspace"]["polygon"])
+                self.mark("workspace_ready", corners=corners, message=message)
+                return corners == 4
+        self.mark("workspace_timeout", message=message, state=states[-1].data if states else None)
         return False
 
     def goal_in_map(self, goal):

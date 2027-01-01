@@ -124,7 +124,7 @@ class _Node(PelvisWatch):
         """Return the entry's point as is."""
         return np.asarray(entry.point, dtype=float)
 
-    def _pinch_frame_offset(self, arm):
+    def _pinch_offset(self, frame):
         """Return the pinch point 0.147 m along the GraspGenX +Z."""
         return np.block([[np.eye(3), np.array([[0.0], [0.0], [0.147]])],
                          [np.zeros((1, 3)), np.ones((1, 1))]])

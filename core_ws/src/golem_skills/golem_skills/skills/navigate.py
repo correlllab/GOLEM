@@ -143,7 +143,7 @@ class NavigateSkill:
             return run.result
         if not self.clear_the_view(gh):
             return run.abort("move to 'prep' before looking failed")
-        found = self._head_look(obj, run, gh)
+        found = self._head_look(obj, gh)
         if found is not None:
             return run.succeed(f'{obj!r} is in view, {place_text(found.obj_cloud)}; '
                                'no walk needed')

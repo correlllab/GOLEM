@@ -514,7 +514,7 @@ def test_a_head_look_remembers_the_object_and_how_it_was_picked(boxed, by_name):
         find_box=lambda *a, **k: asked.append((a, k)) or (boxed, None),
         head_sighting=lambda *_a: (cloud, scene, None, seen_from, ['left']),
         remember_seen=lambda *a, **k: written.append((a, k)) or 'entry')
-    found = FindObject._head_look(node, 'cube', None, None)
+    found = FindObject._head_look(node, 'cube', None)
     assert asked == [(('cube', 'frame', None), {'any_one': True})]
     assert written == [(('cube', cloud, 'head', scene, seen_from),
                         {'by_name': by_name, 'doubted': boxed.several, 'cut': True})]
@@ -526,6 +526,6 @@ def test_a_head_look_without_a_frame_or_a_box_sees_nothing():
     node = SimpleNamespace(
         head_frame=lambda: None, find_box=lambda *_a, **_k: (None, 'no cube'),
         get_logger=lambda: SimpleNamespace(info=lambda _m: None))
-    assert FindObject._head_look(node, 'cube', None, None) is None
+    assert FindObject._head_look(node, 'cube', None) is None
     node.head_frame = lambda: 'frame'
-    assert FindObject._head_look(node, 'cube', None, None) is None
+    assert FindObject._head_look(node, 'cube', None) is None

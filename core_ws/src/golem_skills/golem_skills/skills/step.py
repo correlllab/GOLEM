@@ -1636,7 +1636,7 @@ class StepSkill:
             self._step_seen.update(cell_key(x, y) for x, y in edge_line_cells(base_pts, pts))
         return room
 
-    def _step_map_trusted(self, cfg):
+    def _step_map_trusted(self):
         """Return whether the edge ahead was seen as the edge from far (edge_known)."""
         return edge_known(self._step_edge, self._step_seen)
 
@@ -2717,7 +2717,7 @@ class StepSkill:
                 'step: map room ' + rooms
                 + ('' if dx <= 0.0 else '; camera edge ahead '
                    + ('not seen' if edge is None else f'{edge:.2f} m')))
-            bdx, bdy, cut = bound_move(dx, dy, room, edge, self._step_map_trusted(cfg), cfg)
+            bdx, bdy, cut = bound_move(dx, dy, room, edge, self._step_map_trusted(), cfg)
             if cut:
                 self._step_cut = 'shortened: ' + '; '.join(cut)
                 if math.hypot(bdx, bdy) <= cfg.lin_tol and abs(dyaw) <= cfg.ang_tol:
@@ -2761,7 +2761,7 @@ class StepSkill:
             # A forward move that ends near a mapped obstacle walks in two stages: to
             # step_approach_far from it, then creeps in pulses measured on the map
             approach = None
-            near, source = approach_anchor(room['+x'], self._step_map_trusted(cfg), edge, cfg)
+            near, source = approach_anchor(room['+x'], self._step_map_trusted(), edge, cfg)
             if dx > 0.0 and near is not None and near - dx < cfg.approach_far:
                 # a forward move cut to the room asks for the clearance itself: the map's
                 # room is nearer than the camera's edge, which the approach is measured on

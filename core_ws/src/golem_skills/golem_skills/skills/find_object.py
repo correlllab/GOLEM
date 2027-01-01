@@ -243,7 +243,7 @@ class FindObject:
             hint, _ = self.object_memory.hint(obj, self.robot_now(), self.pelvis_in_world())
             if hint is not None:
                 return self._sighting(hint, 'hint', None), None
-            found = self._head_look(obj, run, gh)
+            found = self._head_look(obj, gh)
             if found is not None:
                 return self._sighting(found.entry, 'view', found), None
         why = self._search_refusal()
@@ -440,12 +440,12 @@ class FindObject:
                 self._sleep_robot(LOOK_AGAIN_SEC, threading.Event())
             if gh.is_cancel_requested or run.remaining() <= 0.0:
                 break
-            found = self._head_look(obj, run, gh)
+            found = self._head_look(obj, gh)
             if found is not None:
                 return self._sighting(found.entry, how, found), True
         return None, True
 
-    def _head_look(self, obj, run, gh):
+    def _head_look(self, obj, gh):
         """
         Look for `obj` with the head camera; remember and return it as Found, or None.
 

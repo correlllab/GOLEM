@@ -39,8 +39,6 @@ import numpy as np
 
 from geometry_msgs.msg import Pose
 from rclpy.duration import Duration as RclpyDuration
-from rclpy.time import Time
-from tf2_ros import TransformException
 
 from custom_ros_messages.action import SkillGrasp
 
@@ -54,8 +52,7 @@ from ..hands import (dex3_closing_joints, dex3_closure, dex3_closure_text,
                      dex3_grip_failure)
 from ..pelvis_watch import pelvis_walked
 from ..perception_utils import (approach_pose, line_waypoints, matrix_to_pose,
-                                pose_quat, pose_to_matrix, pose_xyz, quat_geodesic,
-                                transform_to_matrix)
+                                pose_quat, pose_to_matrix, pose_xyz, quat_geodesic)
 from ..robots import ARMS
 from .grasp_detection import perception_name
 from .grasp_markers import TARGET_FRAME, GraspMarkers
@@ -280,9 +277,6 @@ def point_in_hand(point, hand_pose):
 # many world-frame refinement passes; the iteration-0 unreachable check still
 # drops dead candidates quickly
 SERVO_DURATION_SEC = 15   # s, first (iteration-0) contact move
-# s per approach move, a timeout rather than a trajectory time: generous so a
-# long transit is never cut off; a rejected plan returns in well under a second
-APPROACH_DURATION_SEC = 180.0
 SERVO_MAX_ITER = 12       # world-frame refinement passes per pose
 # m, rad: servo_frame_to_world tolerances of the CONTACT move, shared with
 # place; real-robot IK plus pelvis drift rarely settles a 6-DOF grasp pose
@@ -327,7 +321,7 @@ LINEAR_APPROACH_SEG_RAD = 0.35
 # s of robot time per stage 1-2 segment, a timeout well beyond what
 # LINEAR_APPROACH_SEG_M takes
 LINEAR_APPROACH_SEG_SEC = 10.0
-# stage 3 step along the grasp axis [m] and its budget [s]
+# step in along the grasp axis [m] and its budget [s]
 AXIS_APPROACH_STEP_M = 0.025
 AXIS_APPROACH_STEP_SEC = 6.0
 
@@ -831,8 +825,7 @@ class GraspSkill(HandLook, GraspServo, GraspMarkers, GraspReach):
         obstacles = (scene_obstacles(scene, obj_cloud)
                      if method.reach_check or method.rank_by_margin else None)
         if method.rank_by_margin:
-            cands, _, err = self._rank_by_margin(obj, arm, cands, obstacles,
-                                                 toward=centroid_p)
+            cands, _, err = self._rank_by_margin(obj, arm, cands, obstacles)
             if err:
                 # seen but out of reach before the arm moved: say which way
                 from .place import reach_hint
@@ -933,7 +926,7 @@ class GraspSkill(HandLook, GraspServo, GraspMarkers, GraspReach):
             return run.abort(f'{obj!r} was lost in the lift after the grasp with {method.name} '
                              f'candidate {cands.labels[contact.idx]}: {reason}')
         if bool(self.get_parameter('held_look').value) and self.robot.hand == 'magpie':
-            self._held_look(run, gh, arm, obj, outcome)
+            self._held_look(gh, arm, obj, outcome)
         lifted = (f'lifted {LIFT_HEIGHT * 100:.0f}cm' if outcome.lift_error is None
                   else f'NOT lifted: {outcome.lift_error}')
         return run.succeed(
@@ -968,7 +961,7 @@ class GraspSkill(HandLook, GraspServo, GraspMarkers, GraspReach):
             text += f', {margin[0]:.2f} rad from the {margin[1]} limit'
         return text
 
-    def _held_look(self, run, gh, arm, obj, outcome):
+    def _held_look(self, gh, arm, obj, outcome):
         """
         Measure the held object's bottom in the hand from the head camera at 'prep'; log it.
 
@@ -1353,7 +1346,7 @@ class GraspSkill(HandLook, GraspServo, GraspMarkers, GraspReach):
         return None, (f'no reachable grasp for {obj!r} '
                       f'(tried {tried}{checked}, of {cands.total})')
 
-    def _rank_by_margin(self, obj, arm, cands, obstacles, toward=None):
+    def _rank_by_margin(self, obj, arm, cands, obstacles):
         """
         Check `cands` on the reach model before the arm moves; return (Candidates, note, err).
 
@@ -1456,7 +1449,7 @@ class GraspSkill(HandLook, GraspServo, GraspMarkers, GraspReach):
             scene = sum(1 for r in results.values() if r.residual is None)
             miss = ('' if best is None else
                     f'; the closest, {cands.labels[best]}: {results[best].why}')
-            verdict = self._search_step(assess, cands, results)
+            verdict = self._search_step(assess, results)
             if verdict.phrase is not None:
                 miss += f'; after {verdict.phrase} an approach is reachable'
             elif best is None and scene:
@@ -1557,7 +1550,7 @@ class GraspSkill(HandLook, GraspServo, GraspMarkers, GraspReach):
         self._unstaged = True
         return None
 
-    def _search_step(self, assess, cands, results):
+    def _search_step(self, assess, results):
         """
         Return step_search's verdict for the candidates that came nearest, the pelvis stepped.
 
@@ -1823,7 +1816,7 @@ class GraspSkill(HandLook, GraspServo, GraspMarkers, GraspReach):
         # then restated for the pinch-point frame that holds the object
         # (to_pinch); see the LIFT_* constants.
         lift_frame = self.robot.pinch_frames[arm]
-        T_off = self._pinch_frame_offset(arm)
+        T_off = self._pinch_offset(self.robot.grasp_frames[arm])
         if T_off is None:
             return (f'TF {self.robot.grasp_frames[arm]} -> {lift_frame} unavailable, '
                     'so the post-grasp lift target is unknown')
@@ -1867,23 +1860,6 @@ class GraspSkill(HandLook, GraspServo, GraspMarkers, GraspReach):
                 return (f'post-grasp lift failed at {dz * 100:.0f}cm of '
                         f'{LIFT_HEIGHT * 100:.0f}cm')
         return None
-
-    def _pinch_frame_offset(self, arm):
-        """
-        Return the 4x4 pose of `arm`'s pinch-point frame in its GraspGenX frame, or None.
-
-        Both are fixed URDF children of the wrist yaw link, so the offset is
-        constant; it is read from TF once per goal (None until the robot
-        description is up). A target T for the GraspGenX frame becomes
-        T @ offset for the pinch-point frame.
-        """
-        try:
-            tf = self.tf_buffer.lookup_transform(
-                self.robot.grasp_frames[arm], self.robot.pinch_frames[arm], Time(),
-                timeout=RclpyDuration(seconds=1.0))
-        except TransformException:
-            return None
-        return transform_to_matrix(tf.transform)
 
     def _servo_pose(self, frame, pose, world_ok, gh, do_plan,
                     duration_sec=LIFT_STEP_DURATION_SEC,

@@ -58,11 +58,6 @@ def deproject_mask(mask, depth_m, fx, fy, cx, cy, min_d=0.1, max_d=3.0):
     return np.stack([x, y, z], axis=-1)
 
 
-def transform_points(pts, T):
-    """Apply the 4x4 homogeneous transform `T` to an (N, 3) point array."""
-    return (pts @ T[:3, :3].T) + T[:3, 3]
-
-
 def transform_to_matrix(tf_msg):
     """
     Convert a geometry_msgs/Transform into a 4x4 numpy array.

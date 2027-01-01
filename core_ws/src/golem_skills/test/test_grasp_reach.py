@@ -141,7 +141,7 @@ def _follow(reach, frame, cur, pregrasp, contact):
     model, q = reach
     waypoints = [(pose_to_matrix(p), label, tol, scene)
                  for p, label, tol, scene in approach_waypoints(cur, pregrasp, contact)]
-    return model.check(q, frame, waypoints, None)
+    return model.assess(q, frame, waypoints, None).why
 
 
 def _cur(reach, frame):
@@ -175,9 +175,10 @@ def test_the_check_rejects_a_waypoint_below_the_extended_support(reach):
     T = rolled_pregrasp(0.02)
     T[1, 3] = 0.25
     table = seen_support(y0=0.1, y1=0.4)
-    why = model.check(q, 'left_graspgenx_frame', [(T, 'pre-grasp', None, True)], table)
+    why = model.assess(q, 'left_graspgenx_frame', [(T, 'pre-grasp', None, True)], table).why
     assert why is not None and 'below the support' in why
-    assert model.check(q, 'left_graspgenx_frame', [(T, 'pre-grasp', None, False)], table) is None
+    free = model.assess(q, 'left_graspgenx_frame', [(T, 'pre-grasp', None, False)], table)
+    assert free.why is None
 
 
 def test_an_approach_the_ik_finds_no_step_along_falls_short_alone(reach, monkeypatch):
@@ -296,6 +297,6 @@ def test_the_g1_ik_follows_its_tool_frame_through_the_pinch_frame(reach_g1):
     near[0, 3] += 0.05
     far[0, 3] += 1.0
     tol = (APPROACH_LIN_TOL, 0.10)
-    assert model.check(q, frame, [(near, 'pre-grasp', tol, False)], None) is None
-    why = model.check(q, frame, [(far, 'pre-grasp', tol, False)], None)
+    assert model.assess(q, frame, [(near, 'pre-grasp', tol, False)], None).why is None
+    why = model.assess(q, frame, [(far, 'pre-grasp', tol, False)], None).why
     assert why is not None and 'short of the pre-grasp' in why

@@ -88,6 +88,10 @@ LIFT_RCOND = 0.05
 # Nm over the gravity torque with which a hold brings a wrist joint back that something bent out
 # of the arm solution's range
 WRIST_RETURN_TORQUE = 1.0
+# rad/s^2 for starts and planned arrivals; the export's own limit (10 in training) is left for
+# braking in need and holds if it is lower. At 10 a 10 cm move is over within one swing of the
+# weakly damped shoulder and overshoots by a third, and goals 2 cm apart are a stop each
+GENTLE_ACC = 3.0
 # How long (s) after a hold, and how far (rad), an arm that pressed down on something gives way:
 # arm, robot and obstacle spring back, and a stiff hold would press on against that
 GIVE_WAY_S = 1.0
@@ -297,6 +301,7 @@ class WholeBodyController:
             effort_limits=self.effort_limits[self.upper_slots],
             trajectory_max_vel=float(arm_ik.get('trajectory_max_vel', 2.0)),
             trajectory_max_acc=float(arm_ik.get('trajectory_max_acc', 10.0)),
+            trajectory_gentle_acc=GENTLE_ACC,
             arrived_tol=float(arm_ik.get('arrived_tol', 0.01)),
             arrived_reach_tol=float(arm_ik.get('arrived_reach_tol', 0.01)),
             integral_gain=float(arm_ik['integral'].get('gain', 0.01)),

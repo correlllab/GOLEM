@@ -199,6 +199,38 @@ def test_a_hold_keeps_the_whole_upper_body_at_the_measured_joints():
     np.testing.assert_allclose(ctrl.arm_pipeline.ik_q, q[UPPER], atol=1e-6)
 
 
+def test_a_hold_stops_an_arm_at_speed_at_once():
+    """
+    SAFETY: what stops the arms in need does not wait for the trajectory to brake.
+
+    The arm guard, a cancel, a timeout and a fault of the arms all hold the measured joints. The
+    order stands there from the next tick on, however gently the arms start and arrive.
+    """
+    ctrl = make_controller(torque_headroom=None)
+    q = ctrl.default.copy()
+    ctrl.reset(state_at(q))
+    pos, quat = rest_goal(ctrl, [0])[0]
+    ctrl.request_grasp_goal({0: (pos + [0.0, 0.1, 0.3], quat)})
+    for _ in range(100):
+        ctrl.step(state_at(q))
+        q[UPPER] = ctrl.arm_pipeline.ik_q
+        if np.abs(ctrl.arm_pipeline.traj_v).max() > 1.0:
+            break
+    else:
+        pytest.fail('the arm never came to speed')
+    ctrl.hold_joints(q)
+    for _ in range(50):
+        ctrl.step(state_at(q))
+        np.testing.assert_allclose(ctrl.arm_pipeline.ik_q, q[UPPER], atol=1e-6)
+    assert not ctrl.arm_pipeline.traj_v.any()
+
+
+def test_the_arms_start_gently_but_keep_the_exports_limit_for_need():
+    """SAFETY: the bound on starts and arrivals leaves the shipped export's own limit alone."""
+    cfg = make_controller().arm_pipeline.cfg
+    assert (cfg.trajectory_gentle_acc, cfg.trajectory_max_acc) == (3.0, 10.0)
+
+
 def carrying(ctrl, q, *force):
     """Return the upper joints' integral (rad) with which the left hand pushes force (N) at q."""
     jac = ctrl.poses.jacobian(ctrl.ee_frames[0], q, ctrl._wrist_to_grasp[0][0])

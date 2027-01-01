@@ -201,7 +201,7 @@ class OnnxRuntime:
 
 def load_runtime(
     spec, share_dir: str, input_size: int, output_size: int
-) -> TorchScriptRuntime | RecurrentTorchScriptRuntime | OnnxRuntime:
+) -> TorchScriptRuntime | OnnxRuntime:
     """
     Build, validate, and optionally warm up the runtime specified by spec.
 
@@ -210,11 +210,9 @@ def load_runtime(
     path = os.path.join(share_dir, spec.file)
     if not os.path.isfile(path):
         raise ValueError(f'the network {path} does not exist')
-    runtime: TorchScriptRuntime | RecurrentTorchScriptRuntime | OnnxRuntime
+    runtime: TorchScriptRuntime | OnnxRuntime
     if spec.kind == 'torchscript':
         runtime = TorchScriptRuntime(path, spec.reset, spec.threads)
-    elif spec.kind == 'recurrent_torchscript':
-        runtime = RecurrentTorchScriptRuntime(path, spec.threads)
     else:
         runtime = OnnxRuntime(path, spec.threads)
     runtime.check(input_size, output_size)

@@ -60,7 +60,7 @@ RANGE_KEYS = ('vx', 'vy', 'yaw')
 ONSET_KEYS = ('rise', 'fall')
 HEIGHT_KEYS = ('default', 'range')
 CLIP_TARGET_KEYS = ('lower', 'upper')
-RUNTIME_KINDS = ('torchscript', 'recurrent_torchscript', 'onnx')
+RUNTIME_KINDS = ('torchscript', 'onnx')
 RESET_EVENTS = ('engage', 'band_release')
 
 

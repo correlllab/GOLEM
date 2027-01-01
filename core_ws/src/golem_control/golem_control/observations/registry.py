@@ -46,11 +46,6 @@ class PolicyInput:
     gyro: np.ndarray  # rad/s, IMU angular velocity in IMU frame
     cmd: np.ndarray  # vx (m/s), vy (m/s), yaw (rad/s)
     height: float = 0.0  # height command in policy units
-    # Optional whole-body / residual manipulation context (None for pure leg policies)
-    ee_targets: np.ndarray | None = None  # (arms * 7,) wrist targets in pelvis frame
-    wrist_poses: np.ndarray | None = None  # (arms * 7,) measured wrist poses in pelvis frame
-    wrist_errors: np.ndarray | None = None  # (arms * 6,) wrist pos + axis-angle errors
-    reward_share: float = 0.5  # MARL reward-share scalar lambda
 
 
 @dataclass(frozen=True)
@@ -367,95 +362,6 @@ class Latent(Term):
         return z
 
 
-class EeTargets(Term):
-    """Observe target end-effector poses (arms * 7: xyz + wxyz, pelvis frame)."""
-
-    NAME = 'ee_targets'
-    KEYS = ('arms',)
-
-    @classmethod
-    def _parse(cls, where: str, raw: dict) -> dict[str, Any]:
-        """Return checked arm count."""
-        return {'arms': count(f'{where}.arms', raw['arms'])}
-
-    def __init__(self, params: Mapping[str, Any], context: TermContext | None):
-        """Set output width to 7 * arms."""
-        self.size = 7 * params['arms']
-
-    def __call__(self, step: StepData) -> np.ndarray:
-        """Return flattened ee_targets from step.inp."""
-        if step.inp.ee_targets is None:
-            raise ValueError('ee_targets term requires PolicyInput.ee_targets')
-        out = np.asarray(step.inp.ee_targets, dtype=np.float64).reshape(-1)
-        if out.size != self.size:
-            raise ValueError(f'ee_targets has {out.size} values, expected {self.size}')
-        return out
-
-
-class WristPoses(Term):
-    """Observe measured wrist poses (arms * 7: xyz + wxyz, pelvis frame)."""
-
-    NAME = 'wrist_poses'
-    KEYS = ('arms',)
-
-    @classmethod
-    def _parse(cls, where: str, raw: dict) -> dict[str, Any]:
-        """Return checked arm count."""
-        return {'arms': count(f'{where}.arms', raw['arms'])}
-
-    def __init__(self, params: Mapping[str, Any], context: TermContext | None):
-        """Set output width to 7 * arms."""
-        self.size = 7 * params['arms']
-
-    def __call__(self, step: StepData) -> np.ndarray:
-        """Return flattened wrist_poses from step.inp."""
-        if step.inp.wrist_poses is None:
-            raise ValueError('wrist_poses term requires PolicyInput.wrist_poses')
-        out = np.asarray(step.inp.wrist_poses, dtype=np.float64).reshape(-1)
-        if out.size != self.size:
-            raise ValueError(f'wrist_poses has {out.size} values, expected {self.size}')
-        return out
-
-
-class WristErrors(Term):
-    """Observe measured wrist pose errors (arms * 6: pos m + axis-angle rad)."""
-
-    NAME = 'wrist_errors'
-    KEYS = ('arms',)
-
-    @classmethod
-    def _parse(cls, where: str, raw: dict) -> dict[str, Any]:
-        """Return checked arm count."""
-        return {'arms': count(f'{where}.arms', raw['arms'])}
-
-    def __init__(self, params: Mapping[str, Any], context: TermContext | None):
-        """Set output width to 6 * arms."""
-        self.size = 6 * params['arms']
-
-    def __call__(self, step: StepData) -> np.ndarray:
-        """Return flattened wrist_errors from step.inp."""
-        if step.inp.wrist_errors is None:
-            raise ValueError('wrist_errors term requires PolicyInput.wrist_errors')
-        out = np.asarray(step.inp.wrist_errors, dtype=np.float64).reshape(-1)
-        if out.size != self.size:
-            raise ValueError(f'wrist_errors has {out.size} values, expected {self.size}')
-        return out
-
-
-class RewardShare(Term):
-    """Observe the MARL reward-share scalar lambda."""
-
-    NAME = 'reward_share'
-    size = 1
-
-    def __init__(self, params: Mapping[str, Any], context: TermContext | None):
-        """Keep nothing: no parameters."""
-
-    def __call__(self, step: StepData) -> np.ndarray:
-        """Return [reward_share]."""
-        return np.array([float(step.inp.reward_share)], dtype=np.float64)
-
-
 # Every declarative observation term supported by golem_control
 TERMS: dict[str, type[Term]] = {
     term.NAME: term for term in (
@@ -468,10 +374,6 @@ TERMS: dict[str, type[Term]] = {
         LastAction,
         GaitPhase,
         Latent,
-        EeTargets,
-        WristPoses,
-        WristErrors,
-        RewardShare,
     )
 }
 

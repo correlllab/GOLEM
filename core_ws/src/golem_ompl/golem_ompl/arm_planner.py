@@ -417,8 +417,7 @@ class ArmPlanner:
                                f'{result.reason}; the target is out of reach, the path ends '
                                f'at the closest pose the IK reached ({text} from the target)',
                                attempt.seed_name, errors)
-            # 'closest pose', not the planner's 'goal': golem_skills reads 'goal brings ...
-            # obstacle' as an obstacle at the requested goal itself (its goal_blocked)
+            # 'closest pose', not the planner's 'goal': the obstacle is not at the requested goal
             reason = result.reason.replace('goal ', 'closest pose ', 1)
             reasons.append(f"'{attempt.seed_name}': {reason}")
             if log is not None:

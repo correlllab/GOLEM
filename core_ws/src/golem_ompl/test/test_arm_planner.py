@@ -390,7 +390,7 @@ def test_the_closest_pose_keeps_off_obstacles(planners, robot):
             assert checker.failure(with_arms(planner, measured_q, waypoint), 'waypoint') == ''
     else:
         assert plan.outcome == 'no_ik_solution', plan.message
-        # golem_skills' goal_blocked must not read it as an obstacle at the requested goal
+        # the message must not read as an obstacle at the requested goal
         assert 'closest pose brings' in plan.message and 'goal brings' not in plan.message
 
 

@@ -85,8 +85,10 @@ each cloud into the pelvis frame and `ObstacleChecker`:
 1. drops the points on the robot: within any collision sphere's radius plus
    `self_filter_padding` (0.05 m) at the measured pose;
 2. drops the points within `start_clearance` (0.12 m) of either grasp frame at the start, so a
-   hand may start on the object it holds. **Nothing is dropped at a goal:** what stands there
-   refuses it, for a hand about 0.12 m from a camera point and 0.17 m from an OctoMap centre. To
+   hand may start on the object it holds. **Nothing is dropped for a goal:** what stands there
+   refuses it, on the H1-2 for a hand nearer than about 0.12 m to a camera point or 0.17 m to an
+   OctoMap centre. What these two steps drop at the start stays dropped for the whole plan, so
+   an obstacle within about 0.15 m of the hand's start is missed at a goal beside it too. To
    touch something, plan to a pose clear of it and go the last stretch without the planner, as
    `golem_skills`' grasp and place do;
 3. voxelises the rest at `voxel_size` (0.04 m) within `obstacle_region` (pelvis frame,

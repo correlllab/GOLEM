@@ -369,20 +369,25 @@ def test_the_node_plans_a_target_out_of_reach_to_the_closest_pose(ros, planners)
 
 
 def raised(planner, q):
-    """Return the left hand's target once the shoulder lifts it over 0.17 m from body q."""
+    """Return the left hand's target once the shoulder lifts it over 0.22 m from body q."""
     lifted = q.copy()
-    lifted[planner.profile.body_joints.index('left_shoulder_pitch_joint')] -= 0.6
+    lifted[planner.profile.body_joints.index('left_shoulder_pitch_joint')] -= 0.9
     targets = targets_of(planner, lifted, shift=(0.0, 0.0, 0.0))
     start = planner.grasp_positions(q, q[planner.arm_mask])[0]
-    assert np.linalg.norm(targets['left'][:3, 3] - start) > 0.17
+    assert np.linalg.norm(targets['left'][:3, 3] - start) > 0.22
     return targets
 
 
+@pytest.mark.parametrize('inflation', [0.0, 0.05])
 @pytest.mark.parametrize('joint_goal', [False, True])
 @pytest.mark.parametrize('robot', ['h12', 'g1'])
 def test_an_obstacle_at_the_goal_is_never_overlooked(ros, planners, monkeypatch, robot,
-                                                     joint_goal):
-    """SAFETY: a small thing exactly where a hand is to go refuses the goal, naming it."""
+                                                     joint_goal, inflation):
+    """
+    SAFETY: a small thing exactly where a hand is to go refuses the goal, naming it.
+
+    `inflation`: a camera point's, and an OctoMap centre's [m].
+    """
     server = server_of(ros, robot)
     planner = planners(robot)
     q = body_q(planner, START[robot])
@@ -395,7 +400,7 @@ def test_an_obstacle_at_the_goal_is_never_overlooked(ros, planners, monkeypatch,
         request = make_request(planner, q, goal={
             name: solution[name] for name in planner.arm_joint_names['left']})
     there = targets['left'][None, :3, 3]
-    monkeypatch.setattr(server, 'obstacle_sources', lambda: [('/cloud', there, 0.0)])
+    monkeypatch.setattr(server, 'obstacle_sources', lambda: [('/cloud', there, inflation)])
     response = call(ros, request)
     assert response.outcome == PlanArmTrajectory.Response.NO_PATH, response.message
     assert 'goal brings left_' in response.message and 'obstacle (/cloud)' in response.message

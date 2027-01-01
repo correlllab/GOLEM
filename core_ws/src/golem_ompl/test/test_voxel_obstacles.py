@@ -188,3 +188,16 @@ def test_settings_are_checked():
         ObstacleSettings(padding=0.06, self_padding=0.05).check()
     with pytest.raises(ValueError):
         ObstacleSettings(region=(1.0, 0.0, -1.0, 1.0, -1.0, 1.0)).check()
+
+
+@pytest.mark.parametrize('clearance, inflation, kept', [
+    (0.30, 0.0, 0), (0.20, 0.0, 1), (0.21, 0.05, 0), (0.19, 0.05, 1)])
+def test_start_clearance_drops_what_is_near_the_start_and_only_that(planners, clearance,
+                                                                    inflation, kept):
+    """A point 0.25 m ahead of the hand's start is dropped within start_clearance + inflation."""
+    planner = planners('h12')
+    q = body_q(planner, 'prep')
+    hand = planner.grasp_positions(q, q[planner.arm_mask])[0]
+    checker = ObstacleChecker(planner.spheres, [('/cloud', [hand + [0.25, 0.0, 0.0]], inflation)],
+                              q, [hand], ObstacleSettings(start_clearance=clearance))
+    assert [grid.count for _, grid, _ in checker.grids] == [kept]

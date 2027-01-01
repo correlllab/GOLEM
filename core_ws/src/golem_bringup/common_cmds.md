@@ -210,8 +210,11 @@ stopped before retrying. Cancellation can be refused or arrive too late.
 [hardware startup](../../../docs/RUNNING.md#real-robot). Use the gantry,
 verify the physical estop and starting pose before enabling pre-pose motion.
 Do not confirm unexpected movement or `NOT SETTLED`. Confirm separately
-only with feet loaded and the operator ready. A silent leg controller can
-leave the last targets active. A canceled action is not an emergency stop.
+only with feet loaded and the operator ready. A leg or whole-body controller
+that ends, crashes or goes silent leaves its last stiff targets active and no
+longer balances the robot: put the robot on the gantry before
+[stopping the software](../../../docs/RUNNING.md#stopping-the-real-h1-2).
+A canceled action is not an emergency stop.
 
 Run `h12_desktop.launch.py` for navigation, perception and skills. Beside `h12_real.launch.py` add
 `nav_cmd_vel_topic:=/cmd_vel`. It starts `golem_skills` and the model servers:

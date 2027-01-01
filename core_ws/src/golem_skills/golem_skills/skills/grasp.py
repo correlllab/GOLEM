@@ -303,8 +303,12 @@ CONTACT_MAX_SHIFT_M = 0.01
 # candidates as unreachable and burns the pool.
 APPROACH_LIN_TOL = 0.025
 APPROACH_ANG_TOL = 0.10
-# s of robot time, the planned way to a pre-grasp that is higher than the hand
+# s of robot time, the planned way to the point APPROACH_BACK_M behind a pre-grasp
 PLANNED_APPROACH_SEC = 15.0
+# m: a planned way ends this far behind the pre-grasp on the approach axis, where the planner's
+# clearance around the hand no longer meets the object and what it stands on; over a table it
+# finds most ways to 26 cm from the object and none to 10 cm
+APPROACH_BACK_M = 0.16
 # Every candidate is approached in two straight-line, unplanned stages of
 # short goals (_straight_line_move), so the arm controller does not stray far
 # from the line between the goals. In the H1-2 sim, golem_upper_ik's IK follows
@@ -409,11 +413,11 @@ def approach_waypoints(cur, pregrasp, contact):
     Return the executor's approach from hand pose `cur` as GraspReach.reach_check waypoints.
 
     The transit to `pregrasp` and the axis steps to `contact`,
-    laid out as _approach_pregrasp and _move_in_along_axis lay them out (all
-    Poses in the pelvis frame), each with the tolerance its move must meet:
-    every transit step and the pre-grasp the approach tolerances (a
-    transit step the arm cannot follow stops the straight move there), the axis steps
-    the contact tolerances until axis_approach_closes would close, and none
+    laid out as _approach_pregrasp (its straight way, also where it plans one) and
+    _move_in_along_axis lay them out (all Poses in the pelvis frame), each with the
+    tolerance its move must meet: every transit step and the pre-grasp the approach
+    tolerances (a transit step the arm cannot follow stops the straight move there), the
+    axis steps the contact tolerances until axis_approach_closes would close, and none
     after that. The pre-grasp and the axis steps are near the object, so
     they are the ones tested against the scene.
     """
@@ -798,6 +802,7 @@ class GraspSkill(HandLook, GraspServo, GraspMarkers, GraspReach):
         # posture above the workspace for a steep top-down approach, with the
         # other arm at prep. Other methods start from prep, or from the look's posture
         # when the grasping arm itself looked.
+        self._unstaged = False
         # SAFETY: a hand that looked for the other arm's grasp is cleared from the object
         # first, or the grasp ends here: the approach does not check against that hand.
         if method.staged or crossed:
@@ -1237,12 +1242,14 @@ class GraspSkill(HandLook, GraspServo, GraspMarkers, GraspReach):
         halts the arms for the goal. A visual servo that does not converge
         closes where it stopped (best-effort). On failure the first element
         is None, or the _Contact a servo that was cut short left. Each candidate's
-        state (trying, failed, chosen) is republished on 'graspgen_markers'.
+        state (trying, failed, chosen) is republished on 'graspgen_markers'. A
+        candidate the planner refuses a way to moves no arm and does not count as an attempt;
+        the ways to the ones after it are planned too.
         """
         width_mm = cands.gripper_width * 1000.0
         status = {}
         attempts = cands.attempts or len(cands.grasps)
-        tried, skipped, failed = 0, 0, ''
+        tried, skipped, failed, refused = 0, 0, '', None
 
         def mark(i, state):
             """Set candidate `i`'s marker state and republish the markers."""
@@ -1280,6 +1287,14 @@ class GraspSkill(HandLook, GraspServo, GraspMarkers, GraspReach):
             reached = self._approach_pregrasp(self.robot.grasp_frames[arm],
                                               targets.approaches_p[i], run, gh,
                                               pregrasp_w=targets.approaches_w[i])
+            if not reached and self._last_planning_failed:
+                # SAFETY: the arms did not move, so no reset; no later candidate may go
+                # straight past what the planner refused this one for
+                self._unstaged = True
+                refused, tried = self._last_plan_message, tried - 1
+                mark(i, 'failed')
+                self.get_logger().warn(f'grasp {i}: no planned way to it: {refused}')
+                continue
             if not reached and strict_depth:
                 live = (self._live_pelvis_pose(targets.approaches_w[i])
                         if targets.have_world else None) or targets.approaches_p[i]
@@ -1320,6 +1335,12 @@ class GraspSkill(HandLook, GraspServo, GraspMarkers, GraspReach):
                 f'the {arm} hand stays beside {obj!r}, where the failed approach left it'))
             if why:
                 return None, why
+            # the reset clears it, but what the planner refused is still there
+            self._unstaged = refused is not None
+        if refused is not None:
+            # not 'no reachable grasp': a step toward the object would lead to the obstacle
+            return None, (f'no planned way to a grasp of {obj!r} (tried {tried}, of '
+                          f'{cands.total}): {refused}')
         checked = f', {skipped} failed the reach check' if check_reach else ''
         return None, (f'no reachable grasp for {obj!r} '
                       f'(tried {tried}{checked}, of {cands.total})')
@@ -1501,9 +1522,11 @@ class GraspSkill(HandLook, GraspServo, GraspMarkers, GraspReach):
         The posture is a convenient start, not a requirement: every candidate's approach
         is checked on the reach model from wherever the hand is, so a posture move that
         fails without a halt or a cancel leaves the grasp going on from where the hand
-        stopped. `must_arrive`: why it may not (the hand is beside the object), '' when it
+        stopped, with self._unstaged set: its way is then planned (_approach_pregrasp).
+        `must_arrive`: why it may not (the hand is beside the object), '' when it
         may; the grasp then stops with it and the planner's reason.
         """
+        self._unstaged = False
         if self.goto_posture(name, posture, outer_gh=gh):
             return None
         halt = self.arm_halt_reason()
@@ -1523,6 +1546,7 @@ class GraspSkill(HandLook, GraspServo, GraspMarkers, GraspReach):
             return f'{name!r} not reached{plan}; {must_arrive}'
         self.get_logger().warn(
             f'grasp: {name!r} not reached; the candidates are taken from where the hand is')
+        self._unstaged = True
         return None
 
     def _search_step(self, assess, cands, results):
@@ -1662,17 +1686,23 @@ class GraspSkill(HandLook, GraspServo, GraspMarkers, GraspReach):
         From above it is straight and unplanned, and with `pregrasp_w` (world-anchored
         targets) tracks the pelvis: the hand is never lower on it than at the pre-grasp.
 
-        SAFETY: from below, as after a staging posture that was not reached, it is planned:
-        a straight way up can lead through the edge of what the object stands on.
+        SAFETY: from below, and after a staging posture that was not reached
+        (self._unstaged), it is planned to APPROACH_BACK_M behind the pre-grasp and straight
+        only from there: a straight way could lead through the edge of what the object
+        stands on, or through what the planner refused the staging posture for.
         """
         cur = self._frame_pose_in_pelvis(frame)
         if cur is None:
             return False
-        if cur.position.z < pregrasp.position.z - APPROACH_LIN_TOL:
-            return self.move_frame_to(
-                frame, pregrasp, outer_gh=gh, do_plan=True, label='planned way to pre-grasp',
-                duration_sec=min(PLANNED_APPROACH_SEC, run.remaining()),
-                lin_tol=APPROACH_LIN_TOL, ang_tol=APPROACH_ANG_TOL)
+        if self._unstaged or cur.position.z < pregrasp.position.z - APPROACH_LIN_TOL:
+            live = (self._live_pelvis_pose(pregrasp_w) if pregrasp_w is not None
+                    else None) or pregrasp
+            if not self.move_frame_to(
+                    frame, approach_pose(live, -APPROACH_BACK_M), outer_gh=gh, do_plan=True,
+                    label='planned way behind the pre-grasp',
+                    duration_sec=min(PLANNED_APPROACH_SEC, run.remaining()),
+                    lin_tol=APPROACH_LIN_TOL, ang_tol=APPROACH_ANG_TOL):
+                return False
         return self._straight_line_move(
             frame, pregrasp, run, gh, LINEAR_APPROACH_SEG_M,
             LINEAR_APPROACH_SEG_RAD, LINEAR_APPROACH_SEG_SEC,

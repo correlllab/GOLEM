@@ -16,14 +16,14 @@ At startup this node:
      the window restarts (motion_spread). Averaging each slice first lets the
      leg buzz of a standing policy (tens of Hz) pass, while a sway or a step
      still moves the slice means;
-  2. accumulates ``floor_scans`` self-filtered scans (``cloud``) in
+  2. accumulates SEARCH s of self-filtered scans (``cloud``) in
      camera_init and finds the floor plane in them (find_floor_height);
   3. publishes the static transform odom -> camera_init: the smallest rotation
      taking camera_init's up direction to +z (camera_init's heading is kept),
      and a z offset putting the floor at z = 0. With an ``octree`` of a saved place
      it first finds the same scans in it (relocate.py) and gives odom the place's
      origin and heading. SAFETY: while they are not found there is no odom, so
-     nothing can drive on a wrong place; it looks again with each new set of scans.
+     nothing can drive on a wrong place; it looks again with each new SEARCH s of scans.
 
 The floor comes from the lidar, not the leg kinematics, so it is right even
 when the feet are off the ground (gantry) or the legs are bent.
@@ -34,7 +34,7 @@ floor (z = 0) with its yaw only. body -> pelvis moves with the torso joints
 (body_to_pelvis.py), so each message takes the one at its own stamp; a message
 whose stamp TF has not reached yet is retried every 20 ms until it has, or a
 newer message replaces it. With ``hold_floor`` it also keeps odom level on the floor against
-FAST-LIO's drift: each ``cloud`` that shows the floor on enough sides turns and lifts
+FAST-LIO's drift: each LOOK s of ``cloud`` that show the floor on enough sides turn and lift
 odom -> camera_init a little (floor_hold.py). SAFETY: that transform stays a static one. A
 new value counts for every stamp at once, so a cloud still on its way lies a few millimetres off
 at most, and nothing has to wait for a transform or finds none.
@@ -47,8 +47,8 @@ tilt with the robot's sway.
 
 import os
 
-# SAFETY: the floor is fitted in every scan. With a BLAS thread per core that takes the cores the
-# whole-body controller needs, and its ticks come late. Numpy reads this when it is imported.
+# SAFETY: the floor is fitted ten times a second. With a BLAS thread per core that takes the cores
+# the whole-body controller needs, and its ticks come late. Numpy reads this when it is imported.
 os.environ['OPENBLAS_NUM_THREADS'] = '1'
 os.environ['OMP_NUM_THREADS'] = '1'
 
@@ -68,6 +68,7 @@ from golem_slam import relocate  # noqa: E402
 from golem_slam.floor_hold import correction, FloorHold  # noqa: E402
 from golem_slam.robot_geometry import (  # noqa: E402
     matrix_to_quat, quat_to_matrix, rotation_aligning, transform_to_rt)
+from golem_slam.scan_time import Gather, LOOK, seconds_of  # noqa: E402
 from golem_slam.self_filter import cloud_points  # noqa: E402
 
 
@@ -119,6 +120,8 @@ def find_floor_height(points, up, sensor_height, min_depth, min_points,
 
 # s without a sure floor from which its return is logged
 AWAY = 5.0
+# s of scans put together for the search at the start
+SEARCH = 1.0
 
 
 class LevelOdom(Node):
@@ -133,7 +136,6 @@ class LevelOdom(Node):
       samples           IMU samples in the stillness window
       max_accel_spread  largest motion_spread of a still window (0.02 is about 1 deg)
       motion_chunks     slices the window is split into for motion_spread
-      floor_scans       scans accumulated per floor search
       min_floor_depth   m below the lidar a floor candidate must be
       min_floor_points  points the floor's histogram bin needs
       octree            path of a saved place's octree (.ot) to start in; '': a new map.
@@ -153,7 +155,6 @@ class LevelOdom(Node):
         self.samples = self.declare_parameter('samples', 400).value  # 2 s of the 200 Hz IMU
         self.max_spread = self.declare_parameter('max_accel_spread', 0.02).value
         self.motion_chunks = self.declare_parameter('motion_chunks', 4).value
-        self.floor_scans = self.declare_parameter('floor_scans', 10).value  # 1 s at 10 Hz
         # m below the lidar: deeper than table tops, shallower than the floor in
         # every stance; each robot's config/<robot>/pipeline.yaml sets it.
         self.min_depth = self.declare_parameter('min_floor_depth', 1.0).value
@@ -169,7 +170,7 @@ class LevelOdom(Node):
         self.odom_from_world = None  # (rot, trans), set once odom is published
         self.pending_odometry = None  # the latest odometry still waiting for its TF
         self.ups = []
-        self.scans = []
+        self.looks = Gather(SEARCH)   # of the floor search, then of the hold
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.broadcaster = StaticTransformBroadcaster(self)
@@ -244,12 +245,10 @@ class LevelOdom(Node):
             return
         rot, trans = rt
         _, xyz = cloud_points(msg)
-        self.scans.append(xyz @ rot.T + trans)
-        if len(self.scans) < self.floor_scans:
+        points = self.looks.add(seconds_of(msg), xyz @ rot.T + trans)
+        if points is None:
             return
-
-        points = np.vstack(self.scans)
-        self.scans = []
+        self.looks = Gather(SEARCH)   # if this one fails, the next is a full one too
         floor = find_floor_height(points, self.up, float(trans @ self.up),
                                   self.min_depth, self.min_points)
         if floor is None:
@@ -283,6 +282,7 @@ class LevelOdom(Node):
                 f'{np.degrees(found.yaw):.0f} deg: {found.share:.0%} of the scan fits, '
                 f'{found.share - found.lead:.0%} at the next best spot')
         self._send(rot, trans)
+        self.looks = Gather(LOOK)
         if self.hold is None:
             self.destroy_subscription(self.cloud_sub)
         tilt = np.degrees(np.arccos(np.clip(self.up[2], -1.0, 1.0)))
@@ -304,7 +304,7 @@ class LevelOdom(Node):
         self.odom_from_world = (rot, trans)
 
     def _hold_floor(self, msg):
-        """Correct odom -> camera_init by what the body-frame scan msg shows of the floor."""
+        """Correct odom -> camera_init by the floor in the last LOOK s of scans, msg the newest."""
         stamp = Time.from_msg(msg.header.stamp)
         try:
             # at the scan's own stamp only: a pose of another moment leans differently
@@ -321,15 +321,18 @@ class LevelOdom(Node):
         r_ob, t_ob = r_ow @ r_wb, r_ow @ t_wb + t_ow
         pelvis = r_ob @ t_bp + t_ob
         _, xyz = cloud_points(msg)
-        step, why = self.hold.add(stamp.nanoseconds * 1e-9,
-                                  xyz @ r_ob.T + t_ob - [pelvis[0], pelvis[1], 0.0])
+        # in odom, which is corrected only when a look ends: all scans of one fit together
+        points = self.looks.add(seconds_of(msg), xyz @ r_ob.T + t_ob)
+        if points is None:
+            return
+        step, why = self.hold.add(seconds_of(msg), points - [pelvis[0], pelvis[1], 0.0])
         if not why and self.hold.away > AWAY:
             self.get_logger().info(f'a sure floor again after {self.hold.away:.0f} s without')
         if self.hold.lost:
             self.get_logger().warn(f'odom is not held to the floor: {why}',
                                    throttle_duration_sec=10.0)
         elif why:
-            self.get_logger().info(f'no sure floor in this scan: {why}',
+            self.get_logger().info(f'no sure floor in this look: {why}',
                                    throttle_duration_sec=60.0)
         if step is None:
             return

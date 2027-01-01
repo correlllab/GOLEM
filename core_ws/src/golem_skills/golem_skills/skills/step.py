@@ -309,7 +309,7 @@ STEP_PARAMS = {
         2.0, 's of robot time: SAFETY: with no map, or the last one longer ago than this, or the '
              'base\'s place in it older, nothing is known of what is near: a step is refused, and '
              'one under way ends on zero velocity, but not a recovery walk (golem_slam sends the '
-             'map at the scan\'s 10 Hz). 0 steps without asking'),
+             'map with each scan, 10 Hz or more). 0 steps without asking'),
     'step_map_offset': (
         0.0, 'm subtracted from a mapped cell centre\'s distance (measured in the sim: the '
              'OctoMap\'s nearest centre reads 0.005-0.026 m nearer than a table\'s true near '

@@ -62,7 +62,7 @@ import mujoco
 import numpy as np
 
 POINTS_PER_SECOND = 200_000          # the MID-360's point rate
-FRAME_RATE_HZ = 10.0                 # the driver's publish_freq (msg_MID360_launch.py)
+FRAME_RATE_HZ = 10.0                 # the G1 driver's publish_freq; the real H1-2's sends 30 scans
 LINES = 4                            # kLineNumberMid360: the driver numbers points i % 4
 MIN_RANGE = 0.1                      # m, the blind zone
 MAX_RANGE = 40.0                     # m, the range at 10% reflectivity

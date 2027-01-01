@@ -3,7 +3,8 @@ Hold a level frame on the floor the lidar sees, slowly, against FAST-LIO's drift
 
 FAST-LIO's height wanders by centimetres and its tilt by a degree over minutes. The floor round the
 robot shows both. FloorHold turns the clouds of a frame that ought to be level, with the floor at
-z = 0, into small corrections of that frame. No ROS here: golem_slam.level_odom feeds it.
+z = 0, into small corrections of that frame. No ROS here: golem_slam.level_odom feeds it, and a
+cloud is scan_time.LOOK s of scans, as one scan of a fast driver shows too little.
 
 SAFETY: a correction is no motion of the robot. It turns the frame about the pelvis, so the
 robot's x and y stay, and it is slower than any limit of golem_slam.odometry_watch, so an odometry

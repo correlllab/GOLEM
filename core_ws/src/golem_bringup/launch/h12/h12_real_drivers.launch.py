@@ -37,7 +37,9 @@ def generate_launch_description():
         {'xfer_format': 1},      # Livox CustomMsg, which FAST-LIO reads
         {'multi_topic': 0},      # one points topic and one IMU topic for every lidar
         {'data_src': 0},         # the lidar
-        {'publish_freq': 30.0},  # Hz
+        # Hz, scans. golem_slam's floor goes by their time (scan_time.py) and needs no other
+        # change from 10 to 30; OctoMap and /converted_scan still take them one by one.
+        {'publish_freq': 30.0},
         {'output_data_type': 0},
         {'frame_id': 'livox_frame'},
         {'user_config_path': mid360_config},

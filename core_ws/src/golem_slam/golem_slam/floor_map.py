@@ -77,9 +77,9 @@ class FloorMap:
 
     def add(self, points, robot):
         """
-        Take one cloud without the robot's own body; return whether it showed floor.
+        Take one look without the robot's own body; return whether it showed floor.
 
-        points: (n, 3) m in map; robot: (x, y) m in map, where it stands. A cloud without floor
+        points: (n, 3) m in map; robot: (x, y) m in map, where it stands. A look without floor
         near the robot is judged by the floor known so far.
         """
         robot = np.asarray(robot, dtype=float)

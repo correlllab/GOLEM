@@ -1,5 +1,6 @@
 """Test level_odom's floor search, stillness check and odom -> base_footprint."""
 import numpy as np
+import pytest
 import rclpy.time
 
 from golem_slam.level_odom import find_floor_height, motion_spread
@@ -182,51 +183,102 @@ def test_a_loaded_octree_gives_odom_its_origin_or_no_odom(monkeypatch):
     assert np.isclose(moved.rotation.z, np.sqrt(0.5))
 
 
-def test_level_odom_holds_the_floor():
-    """
-    A scan that shows the floor 5 cm off lifts odom -> camera_init back, slowly.
-
-    The frame sent stays the one static transform; without the scan's own pose nothing is sent.
-    """
+def _floor_node(**attributes):
+    """Return (a stand-in for LevelOdom, the transforms it sends); the lidar is 1.4 m up."""
     from types import SimpleNamespace
+    from golem_slam.level_odom import LevelOdom
+    from tf2_ros import Buffer
+
+    sent = []
+    log = SimpleNamespace(info=lambda *a, **kw: None, warn=lambda *a, **kw: None)
+    node = SimpleNamespace(
+        up=np.array([0.0, 0.0, 1.0]), tf_buffer=Buffer(), octree=None, cloud_sub=None,
+        odom_frame='odom', world_frame='camera_init', body_frame='body', base_frame='pelvis',
+        broadcaster=SimpleNamespace(sendTransform=sent.append), get_logger=lambda: log,
+        destroy_subscription=lambda _sub: None, get_clock=lambda: rclpy.clock.Clock(),
+        **attributes)
+    for name in ('_send', '_hold_floor', '_publish', '_world_from_body'):
+        setattr(node, name, lambda *a, name=name: getattr(LevelOdom, name)(node, *a))
+    return node, sent
+
+
+def _scan_at(node, stamp, points=1500, pose=True):
+    """Give the node a scan of this many floor points at stamp (s), after its pose if `pose`."""
     from geometry_msgs.msg import TransformStamped
-    from golem_slam.floor_hold import FloorHold
     from golem_slam.level_odom import LevelOdom
     from sensor_msgs_py import point_cloud2
     from std_msgs.msg import Header
-    from tf2_ros import Buffer
 
-    sent, buffer = [], Buffer()
-    log = SimpleNamespace(info=lambda *a, **kw: None, warn=lambda *a, **kw: None)
-    node = SimpleNamespace(
-        hold=FloorHold(), up=np.array([0.0, 0.0, 1.0]), tf_buffer=buffer,
-        odom_from_world=(np.eye(3), np.array([0.0, 0.0, 1.45])),
-        odom_frame='odom', world_frame='camera_init', body_frame='body', base_frame='pelvis',
-        broadcaster=SimpleNamespace(sendTransform=sent.append), get_logger=lambda: log,
-        get_clock=lambda: rclpy.clock.Clock())
-    node._send = lambda *a: LevelOdom._send(node, *a)
-    node._hold_floor = lambda msg: LevelOdom._hold_floor(node, msg)
+    stamp = rclpy.time.Time(nanoseconds=round(stamp * 1e9)).to_msg()
+    for parent, child in (('camera_init', 'body'), ('body', 'pelvis')) if pose else ():
+        t = TransformStamped(header=Header(stamp=stamp, frame_id=parent), child_frame_id=child)
+        t.transform.rotation.w = 1.0
+        node.tf_buffer.set_transform(t, 'test')
+    r, a = RNG.uniform(1.0, 3.5, points), RNG.uniform(-np.pi, np.pi, points)
+    cloud = np.column_stack([r * np.cos(a), r * np.sin(a), RNG.normal(-1.4, 0.01, points)])
+    LevelOdom._on_cloud(node, point_cloud2.create_cloud_xyz32(
+        Header(stamp=stamp, frame_id='body'), cloud.astype(np.float32)))
 
-    def scan(tenths):
-        """Send one scan at this many tenths of a second; the floor is 1.4 m under the lidar."""
-        r, a = RNG.uniform(1.0, 3.5, 1500), RNG.uniform(-np.pi, np.pi, 1500)
-        points = np.column_stack([r * np.cos(a), r * np.sin(a), RNG.normal(-1.4, 0.01, 1500)])
-        header = Header(frame_id='body')
-        header.stamp.sec, header.stamp.nanosec = tenths // 10, tenths % 10 * 100000000
-        LevelOdom._on_cloud(node, point_cloud2.create_cloud_xyz32(
-            header, points.astype(np.float32)))
-        return header.stamp
 
-    scan(10)
+@pytest.mark.parametrize('lost', [0.0, 1.0 / 3.0])
+@pytest.mark.parametrize('hz', [10, 20, 30])
+def test_level_odom_holds_the_floor(hz, lost):
+    """
+    A floor 5 cm off lifts odom -> camera_init back, slowly, whatever the lidar's scan rate is.
+
+    The lidar gives 6000 floor points a second: one scan of 30 a second shows too little. The
+    frame sent stays the one static transform; without the scan's own pose nothing is sent.
+    """
+    from golem_slam.floor_hold import FloorHold, PAUSE, RATE
+    from golem_slam.scan_time import Gather, LOOK
+
+    node, sent = _floor_node(hold=FloorHold(), looks=Gather(LOOK),
+                             odom_from_world=(np.eye(3), np.array([0.0, 0.0, 1.45])))
+    _scan_at(node, 1.0, pose=False)
     assert not sent
-    for tenths in range(10, 110):
-        for parent, child in (('camera_init', 'body'), ('body', 'pelvis')):
-            t = TransformStamped()
-            t.header.frame_id, t.child_frame_id = parent, child
-            t.header.stamp.sec, t.header.stamp.nanosec = tenths // 10, tenths % 10 * 100000000
-            t.transform.rotation.w = 1.0
-            buffer.set_transform(t, 'test')
-        scan(tenths)
+    come = np.random.default_rng(1).random(30 * hz) >= lost
+    for k in np.flatnonzero(come):
+        _scan_at(node, 2.0 + k / hz, 6000 // hz)
     heights = [t.transform.translation.z for t in sent]
-    assert abs(heights[-1] - 1.4) < 0.005 and np.abs(np.diff(heights)).max() < 0.0011
+    assert abs(heights[-1] - 1.4) < 0.005
+    assert np.abs(np.diff(heights)).max() <= RATE * PAUSE + 1e-9
     assert {(t.header.frame_id, t.child_frame_id) for t in sent} == {('odom', 'camera_init')}
+
+
+@pytest.mark.parametrize('hz', [10, 20, 30])
+def test_the_floor_is_looked_for_in_a_second_of_scans(hz):
+    """The search at the start sees as much floor at any scan rate, and takes as long."""
+    from golem_slam.level_odom import SEARCH
+    from golem_slam.scan_time import Gather
+
+    node, sent = _floor_node(hold=None, looks=Gather(SEARCH), odom_from_world=None,
+                             min_depth=1.0, min_points=300)
+    seen = []
+    publish = node._publish
+    node._publish = lambda points, *a: (seen.append(len(points)), publish(points, *a))
+    for k in range(2 * hz):
+        if not sent:
+            _scan_at(node, 5.0 + k / hz, 6000 // hz)
+            last = k / hz
+    assert len(sent) == 1 and abs(sent[0].transform.translation.z - 1.4) < 0.01
+    assert abs(last - 1.0) < 0.06 and abs(seen[0] - 6000) <= 1.5 * 6000 / hz
+
+
+def test_each_search_for_the_place_has_a_second_of_its_own():
+    """
+    SAFETY: a robot not found in a loaded map is looked for again in a full second of scans.
+
+    The search takes its time and the scans that come meanwhile are lost.
+    """
+    from golem_slam.level_odom import SEARCH
+    from golem_slam.scan_time import Gather
+
+    node, _ = _floor_node(hold=None, looks=Gather(SEARCH), odom_from_world=None,
+                          min_depth=1.0, min_points=300)
+    seen, now = [], 5.0
+    node._publish = lambda points, *_: seen.append(len(points))   # never found
+    while len(seen) < 4:
+        count = len(seen)
+        _scan_at(node, now, 1500)
+        now += 1.0 / 30 + (1.5 if len(seen) > count else 0.0)
+    assert min(seen) >= 29 * 1500

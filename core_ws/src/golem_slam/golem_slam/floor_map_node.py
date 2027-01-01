@@ -14,14 +14,15 @@ the robot, and often nothing at all below an edge: this is no protection from a 
 Publishes projected_map (nav_msgs/OccupancyGrid, latched), which Nav2 plans on: OctoMap's own
 projection (octomap_projected_map), whose cells are judged anew by the floor beside them. A cell is
 blocked (100) when one of OctoMap's occupied voxels (voxels, their centres) lies more than
-obstacle_min and less than obstacle_max over that floor, or when three clouds have shown a drop
+obstacle_min and less than obstacle_max over that floor, or when three looks have shown a drop
 there and beside it (1 s at 2 Hz: 0.3 m of a walk at 0.3 m/s); else it is free (0) where OctoMap
 had it blocked. Unknown cells stay unknown. Farther than 2 m from known floor OctoMap's own
 judgement by z stays, and so it does while no floor is known.
 
 ROS parameters: floor_file (path of a place's floor.npz to start with, '' for none), map_frame,
-base_frame, cell and size (m), rate (Hz, clouds looked at; the others are skipped), map_rate (Hz,
-the most projected_map comes), and drop_max, slope_max_deg, obstacle_min and obstacle_max, which
+base_frame, cell and size (m), rate (Hz, looks, each at the
+newest LOOK s of scans (scan_time.py); the others are skipped), map_rate (Hz, the most
+projected_map comes), and drop_max, slope_max_deg, obstacle_min and obstacle_max, which
 config/example.pipeline.yaml describes.
 """
 
@@ -51,16 +52,19 @@ from tf2_ros import Buffer, TransformException, TransformListener  # noqa: E402
 from golem_slam import places  # noqa: E402
 from golem_slam.floor_map import FloorMap  # noqa: E402
 from golem_slam.robot_geometry import transform_to_rt  # noqa: E402
+from golem_slam.scan_time import drop_old, EARLY, LOOK, seconds_of  # noqa: E402
 from golem_slam.self_filter import cloud_points  # noqa: E402
 
 FIELDS = [PointField(name=name, offset=4 * i, datatype=PointField.FLOAT32, count=1)
           for i, name in enumerate(('x', 'y', 'z', 'kind'))]
 # s between two looks at the messages that have come
 PAUSE = 0.05
+# s a scan waits for its pose at most
+WAIT = 0.5
 
 
 class FloorMapNode(Node):
-    """Feed the newest clouds to a FloorMap and publish it."""
+    """Feed the newest scans to a FloorMap and publish it."""
 
     def __init__(self):
         """Declare the parameters and start the subscription and the timers."""
@@ -78,8 +82,8 @@ class FloorMapNode(Node):
         saved = value('floor_file', '')
         if saved:
             self.map.start_from(places.read_floor(saved))
-        # the last clouds, as the newest may still wait for its pose
-        self.waiting = deque(maxlen=5)
+        # the last scans, as the newest may still wait for its pose
+        self.waiting = deque()
         self.stamp = None
         self.buffer = Buffer()
         self.listener = TransformListener(self.buffer, self)
@@ -92,31 +96,47 @@ class FloorMapNode(Node):
                                  lambda msg: self.pair(grid=msg), latched)
         self.create_subscription(PointCloud2, 'voxels',
                                  lambda msg: self.pair(voxels=msg), latched)
-        self.create_subscription(PointCloud2, 'cloud', self.waiting.append,
+        self.create_subscription(PointCloud2, 'cloud', self.hear,
                                  qos_profile_sensor_data)
         self.create_timer(1.0 / value('rate', 2.0), self.take)
         self.create_timer(1.0 / value('map_rate', 5.0), self.project)
         self.create_timer(1.0, self.publish)
 
+    def hear(self, msg):
+        """Keep a scan until its pose is known, at most WAIT s."""
+        self.waiting.append(msg)
+        drop_old(self.waiting, WAIT)
+
+    def _place(self, msg):
+        """Return (the scan's points, the robot's (x, y)), m in map, or None without a pose."""
+        try:
+            rot, trans = transform_to_rt(self.buffer.lookup_transform(
+                self.map_frame, msg.header.frame_id, msg.header.stamp).transform)
+            base = self.buffer.lookup_transform(
+                self.map_frame, self.base_frame, msg.header.stamp).transform.translation
+        except TransformException:
+            return None
+        return cloud_points(msg)[1] @ rot.T + trans, (base.x, base.y)
+
     def take(self):
-        """Take the newest cloud whose pose is known, and drop those before it."""
-        for k in range(len(self.waiting) - 1, -1, -1):
-            msg = self.waiting[k]
-            try:
-                rot, trans = transform_to_rt(self.buffer.lookup_transform(
-                    self.map_frame, msg.header.frame_id, msg.header.stamp).transform)
-                base = self.buffer.lookup_transform(
-                    self.map_frame, self.base_frame, msg.header.stamp).transform.translation
-            except TransformException:
+        """Look at the newest LOOK s of scans whose pose is known, and drop the scans before."""
+        look, newest = [], None
+        for msg in reversed(self.waiting):
+            if newest is not None and seconds_of(newest) - seconds_of(msg) > LOOK - EARLY:
+                break
+            placed = self._place(msg)
+            if placed is None:
                 continue
-            for _ in range(k + 1):
-                self.waiting.popleft()
-            _, xyz = cloud_points(msg)
-            if not self.map.add(xyz @ rot.T + trans, (base.x, base.y)):
-                self.get_logger().warn('no floor seen round the robot; the last one known counts',
-                                       throttle_duration_sec=10.0)
-            self.stamp = msg.header.stamp
+            look.append(placed)
+            newest = newest or msg
+        if newest is None:
             return
+        while self.waiting.popleft() is not newest:
+            pass
+        if not self.map.add(np.vstack([points for points, _ in look]), look[0][1]):
+            self.get_logger().warn('no floor seen round the robot; the last one known counts',
+                                   throttle_duration_sec=10.0)
+        self.stamp = newest.header.stamp
 
     def pair(self, grid=None, voxels=None):
         """Keep OctoMap's two topics, and put those of one update together by their stamp."""

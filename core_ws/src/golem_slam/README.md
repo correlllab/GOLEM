@@ -54,7 +54,7 @@ The same nodes, executables and remaps on every robot:
   floor (`kind` 1): look yourself that nothing lies there.
   It also makes `/projected_map`, the static layer of both costmaps, from OctoMap's voxels: a
   cell is blocked by a voxel over the floor beside it (`floor_map.obstacle_min`), not over z = 0,
-  and by a drop of two cells or more that three clouds have shown, 1 s after the first. OctoMap
+  and by a drop of two cells or more that three looks have shown, 1 s after the first. OctoMap
   decides as before what is there and when it is gone. Beyond 2 m from known floor, and before any
   is known, its own judgement by z stays. golem_skills' step measures
   the height of OctoMap's voxels over the same floor, but not over one from a saved place that
@@ -93,7 +93,7 @@ The same nodes, executables and remaps on every robot:
 
 FAST-LIO's height and tilt wander: by 4 to 16 cm and 0.9 to 2 degrees in seven simulated runs of
 7 to 10 minutes. With `hold_floor`, `level_odom` corrects `odom → camera_init` by the floor each
-scan shows ([floor_hold.py](golem_slam/floor_hold.py)). Unmeasured on the real robots.
+0.1 s of scans shows ([floor_hold.py](golem_slam/floor_hold.py)). Unmeasured on the real robots.
 
 - The robot's x and y in `odom` do not change: `odom` turns about the pelvis, by at most 1 cm/s and
   0.2 deg/s. The heading changes by far less than FAST-LIO's own error.

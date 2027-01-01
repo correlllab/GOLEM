@@ -14,6 +14,7 @@ from tf2_msgs.msg import TFMessage
 from geometry_msgs.msg import TransformStamped
 
 from golem_slam.floor_map import ASSUMED, DROP, FLOOR, FloorMap, LOADED
+from golem_slam.scan_time import seconds_of
 
 ROBOT = (0.0, 0.0)
 
@@ -288,6 +289,38 @@ def test_the_node_judges_octomaps_map_anew():
         rclpy.try_shutdown()
 
 
+@pytest.mark.parametrize('hz', [10, 20, 30])
+def test_a_look_is_a_tenth_of_a_second_of_scans(hz):
+    """
+    The map sees as many points at any scan rate, each scan from its own pose.
+
+    The newest scan whose pose is known counts, also when the poses come 0.4 s late.
+    """
+    from golem_slam.floor_map_node import FloorMapNode
+    rclpy.init()
+    node = FloorMapNode()
+    try:
+        looks = []
+        node.map.add = lambda points, robot: looks.append((points, robot)) or True
+        for k in range(hz):
+            stamp = rclpy.time.Time(nanoseconds=10 * 10**9 + k * 10**9 // hz).to_msg()
+            node.hear(point_cloud2.create_cloud_xyz32(
+                Header(stamp=stamp, frame_id='body'), [(k / hz, 0.0, 0.0)] * (600 // hz)))
+            for child in ('body', 'base_footprint') if k / hz < 0.6 else ():
+                t = TransformStamped(header=Header(stamp=stamp, frame_id='map'),
+                                     child_frame_id=child)
+                t.transform.translation.x, t.transform.rotation.w = -k / hz, 1.0
+                node.buffer.set_transform(t, 'test')
+        node.take()
+        (points, robot), = looks
+        assert len(points) == 60 and np.allclose(points, 0.0, atol=1e-6)
+        assert -0.6 < robot[0] < -0.45
+        assert all(seconds_of(msg) > 10.55 for msg in node.waiting)
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
 def test_before_any_floor_is_known_the_map_is_octomaps():
     """SAFETY: at the start there is no map or OctoMap's own, never an empty or a free one."""
     from golem_slam.floor_map_node import FloorMapNode
@@ -375,18 +408,21 @@ def test_the_node_publishes_what_it_saw():
         other.create_subscription(PointCloud2, 'floor_map', heard.append, latched)
         poses, clouds = other.create_publisher(TFMessage, '/tf', 10), \
             other.create_publisher(PointCloud2, 'cloud', 10)
-        stamp = other.get_clock().now().to_msg()
         tf = []
         for child, z in (('body', 1.5), ('base_footprint', 0.0)):
-            t = TransformStamped(header=Header(stamp=stamp, frame_id='map'), child_frame_id=child)
+            t = TransformStamped(header=Header(frame_id='map'), child_frame_id=child)
             t.transform.translation.z, t.transform.rotation.w = z, 1.0
             tf.append(t)
         scan = _scan(_box(2.0, 2.5, -0.3, 0.3, 0.5)) - [0.0, 0.0, 1.5]
-        cloud = point_cloud2.create_cloud_xyz32(Header(stamp=stamp, frame_id='body'), scan)
-        end = time.monotonic() + 20.0
+        cloud = point_cloud2.create_cloud_xyz32(Header(frame_id='body'), scan)
+        end, due = time.monotonic() + 20.0, 0.0
         while not heard and time.monotonic() < end:
-            poses.publish(TFMessage(transforms=tf))
-            clouds.publish(cloud)
+            if time.monotonic() >= due:   # ten scans a second
+                due = time.monotonic() + 0.1
+                for msg in (*tf, cloud):
+                    msg.header.stamp = other.get_clock().now().to_msg()
+                poses.publish(TFMessage(transforms=tf))
+                clouds.publish(cloud)
             rclpy.spin_once(node, timeout_sec=0.01)
             rclpy.spin_once(other, timeout_sec=0.01)
         assert heard and heard[0].header.frame_id == 'map'

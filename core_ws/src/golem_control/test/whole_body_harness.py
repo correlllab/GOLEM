@@ -145,7 +145,7 @@ def term_slice(cfg, actor, term):
     sizes = {'base_ang_vel': 3, 'projected_gravity': 3, 'velocity_commands': 3, 'ee_targets': 14,
              'joint_pos': 27, 'joint_vel': 27, 'gait_phase': 2, 'gait_phase_cos': 2,
              'actions': 12 if actor == 'legs' else 15, 'wrist_poses': 14, 'wrist_errors': 12,
-             'reward_share': 1}
+             'reward_share': 1, 'waypoint': 3, 'waypoint_velocity': 3}
     start = 0
     for name in cfg[f'{actor}_obs_terms']:
         if name == term:

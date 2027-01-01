@@ -19,6 +19,7 @@ import numpy as np
 import yaml
 
 from golem_control.controllers.arm_guard import ABORT_PREFIX, load_guard
+from golem_control.controllers.waypoint import WaypointCommand
 from golem_control.controllers.whole_body_export import check_export
 from golem_control.ik.arm_pipeline import ArmPipeline, ArmPipelineConfig
 from golem_control.ik.goal_search import InlineGoalSearch, SolverSpec, add_wrist_tasks
@@ -343,6 +344,11 @@ class WholeBodyController:
         self.gait_period = float(cfg.get('gait_period', 0.7))
         self.zero_cmd_eps = float(cfg.get('zero_cmd_eps', 0.03))
         self.command_filter_tau = float(cfg.get('command_filter_tau', 0.0))
+        # the command of a policy that walks to poses; None for one that follows velocities
+        self._waypoint = None
+        if cfg.get('waypoint') is not None:
+            self._waypoint = WaypointCommand(
+                cfg['waypoint'], self.zero_cmd_eps, self._command_filter_share())
         self.engage_blend_s = float(cfg.get('engage_blend_s', 0.0))
         ranges = cfg.get('command_ranges') or {}
         self.cmd_low = np.array([
@@ -484,10 +490,62 @@ class WholeBodyController:
             for gf in self.profile.grasp_frames
         )
 
+    def _command_filter_share(self) -> float:
+        """Return the share of the way to a new command that its low-pass makes in one step."""
+        if self.command_filter_tau <= 0.0:
+            return 1.0
+        return float(1.0 - np.exp(-self.dt / self.command_filter_tau))
+
     def set_velocity_command(self, vx: float, vy: float, yaw: float) -> None:
         """Update desired base velocity command (m/s, m/s, rad/s), clipped to command_ranges."""
         raw = np.array([vx, vy, yaw], dtype=np.float64)
         self._cmd_raw = np.clip(raw, self.cmd_low, self.cmd_high)
+        if self._waypoint is not None:
+            self._waypoint.drive(self._cmd_raw)
+            self._cmd_raw = self._waypoint.reference
+
+    def set_waypoint(self, goal: np.ndarray, pose: np.ndarray) -> None:
+        """
+        Walk to goal from the measured pelvis pose, in place of a velocity; call it every step.
+
+        goal, pose: (x m, y m, yaw rad) in one fixed frame, both yaws unwrapped. A goal that
+        changes at all is a new one. The way left stays until the next call: the caller checks that
+        the pose is fresh, and orders zero velocity to end the goal. Raises ValueError for a policy
+        that follows velocities, and, standing from then on, for a value that is not finite.
+        """
+        if self._waypoint is None:
+            raise ValueError('this policy follows velocities and takes no waypoint')
+        goal, pose = (np.asarray(value, dtype=np.float64) for value in (goal, pose))
+        for name, value in (('goal', goal), ('pose', pose)):
+            if value.shape != (3,) or not np.isfinite(value).all():
+                self.set_velocity_command(0.0, 0.0, 0.0)
+                raise ValueError(f'waypoint {name} {value.tolist()}: must be 3 finite numbers')
+        self._waypoint.go_to(goal, pose)
+        self._cmd_raw = self._waypoint.reference
+
+    @property
+    def arrived(self) -> bool:
+        """Return whether a policy that walks to poses stands at its goal, or by order."""
+        return self._waypoint is not None and self._waypoint.arrived
+
+    @arrived.setter
+    def arrived(self, value: bool) -> None:
+        """Set what the next set_waypoint() goes on from, to compare a step with the training."""
+        self._waypoint.resume(value)
+
+    @property
+    def gait_command(self) -> np.ndarray:
+        """
+        Return the low-passed velocity (m/s, m/s, rad/s) that starts and stops the gait.
+
+        On the way to a pose it follows the measured pose, where the training has the true one.
+        """
+        return self._cmd_filt.copy()
+
+    @gait_command.setter
+    def gait_command(self, value: np.ndarray) -> None:
+        """Set what the next step's low-pass goes on from."""
+        self._cmd_filt = np.array(value, dtype=np.float64)
 
     def reset(
         self, state: WholeBodyState | None = None, held_legs: np.ndarray | None = None
@@ -506,6 +564,8 @@ class WholeBodyController:
         self._arm_fault = None
         self._cmd_raw[:] = 0.0
         self._cmd_filt[:] = 0.0
+        if self._waypoint is not None:
+            self._waypoint.stand()
         self._phase = 0.0
         self._step_count = 0
         self._last_state = state
@@ -873,6 +933,8 @@ class WholeBodyController:
             'wrist_errors': wrist_errors.reshape(-1),
             'reward_share': np.array([reward_share]),
         }
+        if self._waypoint is not None:
+            table.update(waypoint=self._waypoint.left, waypoint_velocity=self._cmd_raw)
         return np.concatenate([np.asarray(table[t], dtype=np.float64) for t in terms])
 
     def step(self, state: WholeBodyState, periods: float = 1.0) -> JointCommand:
@@ -887,9 +949,11 @@ class WholeBodyController:
         # 1. Velocity command filter & gait phase (phase stays 0 on episode step 0)
         if self._step_count:
             self._phase = (self._phase + periods * self.dt / self.gait_period) % 1.0
-        if self.command_filter_tau > 0.0:
-            alpha = float(1.0 - np.exp(-self.dt / self.command_filter_tau))
-            self._cmd_filt = self._cmd_filt + alpha * (self._cmd_raw - self._cmd_filt)
+        if self._waypoint is not None:
+            self._cmd_filt = self._waypoint.low_passed(self._cmd_filt)
+        elif self.command_filter_tau > 0.0:
+            self._cmd_filt = self._cmd_filt + self._command_filter_share() * (
+                self._cmd_raw - self._cmd_filt)
         else:
             self._cmd_filt = self._cmd_raw.copy()
 

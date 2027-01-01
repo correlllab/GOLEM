@@ -169,6 +169,8 @@ class WholeBodyControlNode(Node):
             )
             self._ctrl.search.wait_ready(SEARCH_START_S)
         self._policy_name = explicit_policy_name or policy_key(self._ctrl.cfg.get('source'))
+        if self._ctrl.cfg.get('waypoint') is not None:
+            self.get_logger().warn('this policy walks to poses: not released for the real robot')
 
         self._guard = GuardedArms(
             load_guard(self._profile),

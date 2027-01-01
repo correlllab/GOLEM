@@ -15,7 +15,7 @@ from scipy.spatial.transform import Rotation
 from golem_skills.base import RELEASE_OPEN_WAIT_SEC, SKILL_ACTIONS, SkillsBase
 from golem_skills.grasp_synthesis.top_down import top_down_pose
 from golem_skills.perception_utils import matrix_to_pose, pose_quat, pose_to_matrix, pose_xyz
-from golem_skills.skills.grasp import (EMPTY_GRIP_MAX_MM, GraspSkill, LINEAR_APPROACH_SEG_M,
+from golem_skills.skills.grasp import (EMPTY_GRIP_MAX_MM, LINEAR_APPROACH_SEG_M,
                                        OPEN_GRIP_MIN_MM, SERVO_ANG_TOL, SERVO_MAX_ITER)
 from golem_skills.target_memory import ObjectMemory
 from golem_skills.skills.place import (_top_face_point, GRASP, PINCH, PLACE_HEIGHT,
@@ -1012,8 +1012,6 @@ def _pelvis_at(yaw_deg, lean_deg=0.0, upside_down=False, xy=(0.0, 0.0)):
 class _TurnedNode(_AtLimitNode):
     """Stand in for a robot that turned since its grasp; every release is reachable."""
 
-    _rotate_into_pelvis = GraspSkill._rotate_into_pelvis
-
     def __init__(self, now, upside_down=False, level=True):
         """`now`: the pelvis's 4x4 world pose at the place; `level`: whether TF has 'odom'."""
         super().__init__([])
@@ -1088,11 +1086,13 @@ def test_the_set_down_keeps_the_hands_direction_relative_to_the_robot(turned, le
     np.testing.assert_allclose(first[2], GRASP_AHEAD[2, :3], atol=1e-9)
 
 
-def test_without_the_level_frame_the_set_down_turns_about_the_pelvis():
-    """No 'odom' in TF: the pelvis's own vertical stands in, exact for an upright robot."""
-    node = _TurnedNode(_pelvis_at(110.0, 0.0, True), True, level=False)
-    first = _first_release(node, True, _pelvis_at(20.0, 0.0, True))
-    want = _pelvis_at(110.0)[:3, :3] @ GRASP_AHEAD[:3, :3]
+@pytest.mark.parametrize('missing', ['the vertical', 'the pelvis at the grasp'])
+def test_a_set_down_that_cannot_be_turned_stays_level(missing):
+    """Without 'odom' or the pelvis's pose at the grasp the object keeps its tilt and heading."""
+    node = _TurnedNode(_pelvis_at(110.0, 5.0, True), True, level=missing != 'the vertical')
+    first = _first_release(
+        node, True, None if missing != 'the vertical' else _pelvis_at(20.0, 5.0, True))
+    want = _pelvis_at(20.0)[:3, :3] @ GRASP_AHEAD[:3, :3]
     np.testing.assert_allclose(first, want, atol=1e-9)
 
 

@@ -480,21 +480,43 @@ def yawed(quat, deg):
     return pose_quat(matrix_to_pose(T))
 
 
-def turned_with_robot(pose, pelvis_then, pelvis_now, up_p=None):
+def turned_with_robot(pose, pelvis_then, pelvis_now, up_w):
     """
     Return (`pose` turned about the vertical as the robot has turned, that turn in deg).
 
     `pose`: a Pose in the world frame, whose position stays; `pelvis_then`, `pelvis_now`: the
-    pelvis's 4x4 poses in that frame; `up_p`: the vertical in the pelvis frame now, or None
-    for the pelvis's own +Z. About the true vertical a level object stays level however the
-    robot leans; the turn is left positive, whichever way the world frame's +Z points.
+    pelvis's 4x4 poses in that frame; `up_w`: the true vertical there, a unit vector. About it
+    a level object stays level however the robot leans; the turn is left positive, whichever
+    way the world frame's +Z points.
     """
     D = np.linalg.inv(pelvis_then) @ pelvis_now
     turned = math.atan2(D[1, 0], D[0, 0])
-    up_w = pelvis_now[:3, :3] @ np.asarray((0.0, 0.0, 1.0) if up_p is None else up_p, float)
     T = pose_to_matrix(pose)
     T[:3, :3] = _axis_rotation(up_w, turned) @ T[:3, :3]
     return matrix_to_pose(T), math.degrees(turned)
+
+
+def grasp_turned_with_robot(node, outcome):
+    """
+    Return the grasp `outcome`'s world pose, turned as the robot has since (logged).
+
+    Unturned, with a warning, when TF has no pelvis pose for then or now, or no
+    LEVEL_FRAME: a turn about a leaning pelvis's own axis would tilt the object.
+    """
+    now = node._pelvis_in_world()
+    level = node._transform_pose(pose_at((0.0, 0.0, 0.0)), LEVEL_FRAME, node.world_frame)
+    missing = ('the robot pose at the grasp' if outcome.pelvis_w is None else
+               'the robot pose' if now is None else
+               f'the frame {LEVEL_FRAME!r}' if level is None else None)
+    if missing is not None:
+        node.get_logger().warn(
+            f'place: {missing} is unknown; the object keeps its heading in the room, '
+            'not the one relative to the robot')
+        return outcome.pose
+    grasp, turned = turned_with_robot(
+        outcome.pose, outcome.pelvis_w, now, pose_to_matrix(level)[:3, 2])
+    node.get_logger().info(f'place: the robot has turned {turned:+.0f} deg since the grasp')
+    return grasp
 
 
 def raised(pose, dz):
@@ -1437,7 +1459,6 @@ class PlaceSkill(PlaceServo):
                     'orientation of the grasp')
             else:
                 contact_in_grasp = T_off[:3, 3]
-        self._log_carry_start(arm, outcome, contact_in_grasp, frames[GRASP])
         tried = 0
         # the count of candidates depends on which inputs are known, not on their values
         bottom = outcome.bottom_in_hand if outcome is not None else None
@@ -1453,15 +1474,9 @@ class PlaceSkill(PlaceServo):
         # turned once, so that every candidate stands still in the world while the arm leans
         # the robot; a pose kept in the pelvis frame turns with the robot by itself
         grasp = outcome.pose if outcome is not None else None
-        now = (self._pelvis_in_world() if contact_in_grasp is not None
-               and outcome.frame != 'pelvis' and outcome.pelvis_w is not None else None)
-        if now is not None:
-            up_p = self._rotate_into_pelvis((0.0, 0.0, 1.0), LEVEL_FRAME)
-            grasp, turned = turned_with_robot(grasp, outcome.pelvis_w, now, up_p)
-            self.get_logger().info(
-                f'place: the robot has turned {turned:+.0f} deg since the grasp'
-                + ('' if up_p is not None else f'; no {LEVEL_FRAME!r} frame, so the object is '
-                   'level only as far as the pelvis is'))
+        if contact_in_grasp is not None and outcome.frame != 'pelvis':
+            grasp = grasp_turned_with_robot(self, outcome)
+        self._log_carry_start(arm, outcome, grasp, contact_in_grasp, frames[GRASP])
 
         def poses(i, shift=(0.0, 0.0)):
             """
@@ -1710,12 +1725,13 @@ class PlaceSkill(PlaceServo):
             f'holds the object ({skipped} the IK does not reach or reaches only at a joint '
             f'limit, {tried} the arm stopped short of); ' + reach_hint(top_p, arm) + step)
 
-    def _log_carry_start(self, arm, outcome, contact_in_grasp, grasp_frame):
+    def _log_carry_start(self, arm, outcome, grasp, contact_in_grasp, grasp_frame):
         """
         Log, at INFO, the grasp in use and the arm's joints at the carry's start.
 
         So a place's reach can be re-assessed offline from its log: the grasp
-        frame's pose in the pelvis frame (now and as grasped), bottom_in_hand,
+        frame's pose in the pelvis frame (now, and `grasp`, the one to release in),
+        bottom_in_hand,
         the pinch point in the grasp frame, the object's height, and the arm's
         joint positions (rad).
         """
@@ -1725,11 +1741,11 @@ class PlaceSkill(PlaceServo):
                     ' '.join(f'{v:.4f}' for v in pose_xyz(p)) + ' | '
                     + ' '.join(f'{v:.4f}' for v in pose_quat(p)))
         g = (None if outcome is None else
-             self._transform_pose(outcome.pose, outcome.frame, 'pelvis'))
+             self._transform_pose(grasp, outcome.frame, 'pelvis'))
         vec = (lambda v: 'none' if v is None else
                '(' + ', '.join(f'{float(x):.4f}' for x in v) + ')')
         self.get_logger().info(
-            f'place: carry start ({arm}): grasp as grasped (pelvis) {xyzq(g)}; '
+            f'place: carry start ({arm}): grasp to release in (pelvis) {xyzq(g)}; '
             f'{grasp_frame} now {xyzq(self._frame_pose_in_pelvis(grasp_frame))}; '
             f'bottom_in_hand {vec(None if outcome is None else outcome.bottom_in_hand)}; '
             f'pinch in grasp {vec(contact_in_grasp)}; height '

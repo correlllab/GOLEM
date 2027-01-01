@@ -10,10 +10,11 @@ from types import SimpleNamespace
 from geometry_msgs.msg import Point, Pose, Quaternion
 import numpy as np
 import pytest
+from scipy.spatial.transform import Rotation
 
 from golem_skills.base import RELEASE_OPEN_WAIT_SEC, SKILL_ACTIONS, SkillsBase
 from golem_skills.grasp_synthesis.top_down import top_down_pose
-from golem_skills.perception_utils import pose_quat, pose_to_matrix, pose_xyz
+from golem_skills.perception_utils import matrix_to_pose, pose_quat, pose_to_matrix, pose_xyz
 from golem_skills.skills.grasp import (EMPTY_GRIP_MAX_MM, LINEAR_APPROACH_SEG_M,
                                        OPEN_GRIP_MIN_MM, SERVO_ANG_TOL, SERVO_MAX_ITER)
 from golem_skills.target_memory import ObjectMemory
@@ -995,3 +996,110 @@ def test_a_place_on_a_sliding_base_stops_without_opening_or_moving_the_hand():
     # the carry and the descent, and no move back up after the slide
     assert [m[0] for m in node.moves] == ['carry', 'line']
     assert 'moved 12 cm' in result.message and 'take a new stance' in result.message
+
+
+def _level_world(upside_down):
+    """Return the 4x4 of the level 'odom' frame in the world; FAST-LIO's hangs upside down."""
+    return np.diag([1.0, -1.0, -1.0, 1.0]) if upside_down else np.eye(4)
+
+
+def _pelvis_at(yaw_deg, lean_deg=0.0, upside_down=False, xy=(0.0, 0.0)):
+    """Return the pelvis's 4x4 world pose: heading `yaw_deg`, leaning forward `lean_deg`."""
+    T = np.eye(4)
+    T[:3, :3] = Rotation.from_euler('ZY', [yaw_deg, lean_deg], degrees=True).as_matrix()
+    T[:2, 3] = xy
+    return _level_world(upside_down) @ T
+
+
+class _TurnedNode(_AtLimitNode):
+    """Stand in for a robot that turned since its grasp; every release is reachable."""
+
+    def __init__(self, now, upside_down=False, level=True):
+        """`now`: the pelvis's 4x4 world pose at the place; `level`: whether TF has 'odom'."""
+        super().__init__([])
+        self.now, self.upside_down, self.level = now, upside_down, level
+        self.released = []
+
+    def _pelvis_in_world(self, when=None, wait_sec=0.5):
+        """Return the pelvis's pose."""
+        return self.now
+
+    def _in_world(self, frame):
+        """Return the 4x4 pose of `frame` in the world, or None."""
+        if frame == 'odom':
+            return _level_world(self.upside_down) if self.level else None
+        return self.now if frame == 'pelvis' else np.eye(4)
+
+    def _transform_pose(self, pose, source, target):
+        """Transform between the world, 'odom' and pelvis frames."""
+        a, b = self._in_world(source), self._in_world(target)
+        if a is None or b is None:
+            return None
+        return matrix_to_pose(np.linalg.inv(b) @ a @ pose_to_matrix(pose))
+
+    def reach_assess(self, frame, waypoints, obstacles, margin_at):
+        """Reach every pose with margin."""
+        from golem_skills.reach_model import ReachResult
+        return ReachResult(margin=0.5, joint='right_elbow_joint')
+
+    def _reach_release(self, run, gh, frame, pre, release, label, order, **kwargs):
+        """Record the release pose (pelvis frame) and refuse it."""
+        self.released.append(release[0])
+        return False
+
+
+# a grasp 60 deg down, straight ahead of the robot, level in the world
+GRASP_AHEAD = np.eye(4)
+GRASP_AHEAD[:3, :3] = Rotation.from_euler('y', 150.0, degrees=True).as_matrix()
+GRASP_AHEAD[:3, 3] = (0.45, -0.20, 0.0)
+
+
+def _first_release(node, upside_down, pelvis_w, frame='camera_init'):
+    """Set down what was grasped at heading 20 deg; return the first release's 3x3 in the level."""
+    bottom = np.linalg.inv(GRASP_AHEAD[:3, :3]) @ [0.0, 0.0, -0.045]
+    grasp = (GRASP_AHEAD if frame == 'pelvis' else
+             _pelvis_at(20.0, 0.0, upside_down) @ GRASP_AHEAD)
+    outcome = SimpleNamespace(arm='right', pose=matrix_to_pose(grasp), frame=frame,
+                              pelvis_w=pelvis_w, bottom_in_hand=bottom, height=0.05)
+    top_w = node._transform_pose(Pose(position=Point(x=TOP[0], y=TOP[1], z=TOP[2]),
+                                      orientation=Quaternion(w=1.0)), 'pelvis', 'camera_init')
+    PlaceSkill._carry_to_release(
+        node, SimpleNamespace(remaining=lambda: 600.0), SimpleNamespace(is_cancel_requested=False),
+        'right', 'blue block', np.array(TOP), top_w, 0.0, outcome)
+    first = pose_to_matrix(node.released[0])
+    np.testing.assert_allclose((first @ np.append(bottom, 1.0))[:3],
+                               np.array(TOP) + [0.0, 0.0, SET_DOWN_GAP_M], atol=1e-9)
+    return (_level_world(upside_down) @ node.now @ first)[:3, :3]
+
+
+@pytest.mark.parametrize('upside_down', [False, True])
+@pytest.mark.parametrize('lean', [0.0, 5.0])
+@pytest.mark.parametrize('turned', [0.0, 30.0, 90.0, 180.0, -135.0])
+def test_the_set_down_keeps_the_hands_direction_relative_to_the_robot(turned, lean, upside_down):
+    """
+    The first set-down pose points the hand as at the grasp, seen from the robot, after any turn.
+
+    The object, level at the grasp, is level at the release too, while the robot leans at both.
+    """
+    node = _TurnedNode(_pelvis_at(20.0 + turned, lean, upside_down, (0.4, -0.3)), upside_down)
+    first = _first_release(node, upside_down, _pelvis_at(20.0, 5.0, upside_down))
+    want = _pelvis_at(20.0 + turned)[:3, :3] @ GRASP_AHEAD[:3, :3]
+    assert np.degrees(Rotation.from_matrix(first @ want.T).magnitude()) < 1.0
+    np.testing.assert_allclose(first[2], GRASP_AHEAD[2, :3], atol=1e-9)
+
+
+@pytest.mark.parametrize('missing', ['the vertical', 'the pelvis at the grasp'])
+def test_a_set_down_that_cannot_be_turned_stays_level(missing):
+    """Without 'odom' or the pelvis's pose at the grasp the object keeps its tilt and heading."""
+    node = _TurnedNode(_pelvis_at(110.0, 5.0, True), True, level=missing != 'the vertical')
+    first = _first_release(
+        node, True, None if missing != 'the vertical' else _pelvis_at(20.0, 5.0, True))
+    want = _pelvis_at(20.0)[:3, :3] @ GRASP_AHEAD[:3, :3]
+    np.testing.assert_allclose(first, want, atol=1e-9)
+
+
+def test_a_grasp_kept_in_the_pelvis_frame_is_not_turned_twice():
+    """Without the world TF at the grasp its pose turned with the robot already."""
+    node = _TurnedNode(_pelvis_at(110.0))
+    first = _first_release(node, False, _pelvis_at(20.0), frame='pelvis')
+    np.testing.assert_allclose(first, _pelvis_at(110.0)[:3, :3] @ GRASP_AHEAD[:3, :3], atol=1e-9)

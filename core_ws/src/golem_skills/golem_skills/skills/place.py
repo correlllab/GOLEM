@@ -38,6 +38,13 @@ of is given up for the next; a descent that had started backs up to the
 pre-release pose first, so the hand is not left low over the target. With none
 reached the goal aborts saying where the target is (reach_hint).
 
+SAFETY: the hand opens only with the object in it and the arms free to move. Its state is
+read just before the descent and again just before the opening (_grip_lost, the grasp's own
+grip check): a hand that lost the object does not go down, or climbs away unopened, and the
+goal fails; the memory then no longer has the object in the hand, nor on the target.
+Arms halted by then (arm_halt_reason: the heartbeat, a base that slid) keep the hand shut
+where it is, and the goal fails with the reason.
+
 After the hand opens (_retreat): the skill waits for gripper states that came
 after the open command to read the fingers open past the object (SkillsBase.gripper_released),
 climbs the hand straight up (the pelvis's +Z, world-anchored, unplanned, until the
@@ -862,11 +869,21 @@ class PlaceSkill(PlaceServo):
         with self.watch_pelvis(seen_from):
             frame, label, err = self._carry_to_release(
                 run, gh, arm, place, aim_p, aim_w, height, mine)
-        if err:
-            return run.abort(err)
-
-        if not run.phase('release', 0.9):
-            return run.result
+            if err:
+                return run.abort(err)
+            lost = self._grip_lost(arm, mine)
+            # SAFETY: a cancel, then a halt are asked after the grip check, which may wait for
+            # a hand state: a halted arm may be off the release pose, and could not take the
+            # open hand away
+            if not run.phase('release', 0.9):
+                return run.result
+            halt = self.arm_halt_reason()
+        if halt is not None:
+            return run.abort(f'arm halted before the release: {halt}; '
+                             + (lost or f'the {arm} hand still holds the object'))
+        if lost is not None:
+            err = self._retreat(run, gh, arm, frame, None)
+            return run.abort(f'not released: {lost}' + (f'; retreat: {err}' if err else ''))
         held_mm = self.gripper_aperture(arm) if self.robot.hand == 'magpie' else None
         opened_at = self.robot_now()
         if not self.open_gripper(arm):
@@ -929,6 +946,31 @@ class PlaceSkill(PlaceServo):
             result = (None, f'not verified: {err}')
         ok, message = place_result(done, placed, place, result)
         return run.succeed(message) if ok else run.abort(message)
+
+    def _grip_lost(self, arm, outcome):
+        """
+        Return why `arm`'s hand is not known to hold its object now, or None when it is.
+
+        Read from a hand state newer than the call (GraspSkill._grip_check), against the
+        object's width at the grasp when `outcome` (the hand's GraspOutcome, or None) has it.
+        An object that is gone is let go in the memory, where it stays as a hint at its last
+        sighting, and the grasp is over; without a state both stay as they are.
+        """
+        reason, state = self._grip_check(arm, self.robot_now(),
+                                         None if outcome is None else outcome.width_mm)
+        if reason is None:
+            return None
+        if not state:
+            return (f'the {arm} hand gives no reading, so nothing tells whether it still holds '
+                    'the object; it stays shut')
+        held = self.object_memory.held_by(arm)
+        if held is not None:
+            self.object_memory.let_go(held)
+            self.object_memory.doubt(held)
+        if outcome is not None:
+            self._last_grasp_outcome = None
+        return (f'the {arm} hand no longer holds '
+                f'{"the object" if held is None else repr(held)}: {reason}')
 
     def _remember_release(self, arm, bottom, height):
         """
@@ -1584,6 +1626,14 @@ class PlaceSkill(PlaceServo):
                         f'place: candidate {i} reachable via planned carry to pre-release '
                         f'({m:.2f} rad from the {j} limit)')
         skipped = sum(1 for r in results.values() if r.why is not None)
+        lost = None
+
+        def grip():
+            """Return whether the hand still holds the object, keeping why not in `lost`."""
+            nonlocal lost
+            lost = self._grip_lost(arm, outcome)
+            return lost is None
+
         for i in ranked:
             if gh.is_cancel_requested or run.remaining() <= 0.0:
                 return None, None, 'canceled or timed out during the place'
@@ -1607,10 +1657,12 @@ class PlaceSkill(PlaceServo):
                    if flip and r_i is not None and r_i.margin is not None else ''))
             tried += 1
             reached = self._reach_release(
-                run, gh, frame, (pre_p, pre_w), (pose_p, pose_w), label, order,
+                run, gh, frame, (pre_p, pre_w), (pose_p, pose_w), label, order, grip=grip,
                 **({'correct': pair} if pair else {}),
                 **({'servo': servo} if servo else {}),
                 **({'planned_carry': True} if planned_fallback else {}))
+            if lost is not None:
+                return None, None, f'not lowered: {lost}'
             if reached:
                 return frame, f'{label}, {kinds.get(i, "unchecked")}', None
             if reached is None and kinds.get(i) == 'at a joint limit' \
@@ -1793,7 +1845,7 @@ class PlaceSkill(PlaceServo):
             'transit to the pre-release pose', target_w=pre_w)
 
     def _reach_release(self, run, gh, frame, pre, release, label, order=CARRY_ORDERS[0],
-                       correct=None, planned_carry=False, servo=None):
+                       correct=None, planned_carry=False, servo=None, grip=None):
         """
         Carry `frame` above the release pose, descend onto it and servo it on.
 
@@ -1802,7 +1854,9 @@ class PlaceSkill(PlaceServo):
         None when the carry stopped short: the place ends there, the object still
         held, since a carry the balance guard stopped (and retracted) cannot be
         told from one the arm stopped, and trying the next pose would lean the
-        robot again. `pre`, `release`: (pose in the live pelvis frame, the same in
+        robot again. None also when `grip`, called at `pre` before anything lowers the
+        hand, returns False (the hand lost the object).
+        `pre`, `release`: (pose in the live pelvis frame, the same in
         self.world_frame or None) of the pre-release and release poses. The
         carry to `pre` is straight and unplanned (_carry); the descent is
         straight and unplanned, re-resolved into the live pelvis frame per
@@ -1826,6 +1880,8 @@ class PlaceSkill(PlaceServo):
                 return None
         elif not self._carry(frame, pre_p, run, gh, pre_w, order):
             self.get_logger().warn(f'place: the straight carry ({label}) stopped short')
+            return None
+        if grip is not None and not grip():
             return None
         if servo is not None:
             got = servo(frame, (pose_p, pose_w))

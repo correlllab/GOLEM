@@ -4,7 +4,7 @@
 # test_policy_spec.py checks that it holds every key and every term and loads cleanly.
 
 runtime:
-  # torchscript, recurrent_torchscript, or onnx (lazy-imported on load)
+  # torchscript or onnx (lazy-imported on load)
   kind: torchscript
   # model file relative to share/golem_control/
   file: policies/almi/policy_lstm_12800.pt

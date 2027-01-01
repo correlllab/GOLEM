@@ -2,7 +2,7 @@
 
 ## 1. Purpose and dependencies
 
-`golem_control` is GOLEM's unified robot control package for the Unitree H1-2 and G1 humanoids. It owns robot kinematic profiles, IMU/sensor conditioning, a unified observation registry (ALMI, FAME, Walk, HOMIE, LMG, and future residual policies), lazy-loaded TorchScript/ONNX policy runtimes, velocity arbitration, lifecycle supervision, **one single Pink QP inverse kinematics solver** (`golem_control.ik.solver`), a shared residual-capable `ArmPipeline`, unified `/grasp_frame_target` serving, and the three control nodes (`lower_control_node`, `upper_control_node`, `whole_body_control_node`) plus `joint_state_publisher`.
+`golem_control` is GOLEM's unified robot control package for the Unitree H1-2 and G1 humanoids. It owns robot kinematic profiles, IMU/sensor conditioning, the leg policies' observation registry (ALMI, FAME, Walk, HOMIE), lazy-loaded TorchScript/ONNX policy runtimes, velocity arbitration, lifecycle supervision, **one single Pink QP inverse kinematics solver** (`golem_control.ik.solver`), a shared residual-capable `ArmPipeline`, unified `/grasp_frame_target` serving, and the three control nodes (`lower_control_node`, `upper_control_node`, `whole_body_control_node`) plus `joint_state_publisher`.
 
 - **Supported robots:** `h12` (default) and `g1`.
 - **Prerequisites:** `golem_safety` (joint tables and sole writer of `rt/lowcmd`), `golem_ros2_models` (URDF and self-collision sphere paths), `unitree_hg`, and `custom_ros_messages`.

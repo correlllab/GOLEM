@@ -80,7 +80,6 @@ TF the detect-time pelvis point is used, with one direct move and no drift fixes
 import copy
 from dataclasses import replace
 import math
-import threading
 from types import SimpleNamespace
 
 import numpy as np
@@ -94,11 +93,9 @@ from ..actions.execution import MotionRun
 from ..base import ARM_MOVE_STABLE_STOP_MSGS, BLEND_ROW_SPEED
 from ..grasp_synthesis.common import extent_midpoint, pose_at
 from ..grasp_synthesis.top_down import top_down_pose
-from ..hand_camera import cut_sides, mask_array, stamp_tuple
+from ..hand_camera import stamp_tuple
 from ..perception_utils import (matrix_to_pose, pose_quat, pose_to_matrix, pose_xyz,
                                 quat_geodesic, quat_to_rot)
-from ..pair_measure import (PAIR_MIN_TARGET_X_M, pair_correction, side_centre,
-                            top_centre)
 from ..robots import ARMS
 from .grasp import (APPROACH_ANG_TOL, APPROACH_LIN_TOL, CONTACT_PROGRESS_M,
                     LINEAR_APPROACH_SEG_M, LINEAR_APPROACH_SEG_RAD, LINEAR_APPROACH_SEG_SEC,
@@ -108,7 +105,7 @@ from .grasp_markers import approach_target_tf
 from .grasp_reach import MARGIN_ENOUGH_RAD, pick_by_margin
 from ..step_search import search_step, STEP_CANDIDATES_M
 from ..look_aim import aimed_poses
-from .hand_look import (AIM_REACH_TOL, LOOK_FRAME_WAIT_SEC, LOOK_HALF_SIZE_M, LOOK_MIN_DEPTH_M,
+from .hand_look import (AIM_REACH_TOL, LOOK_HALF_SIZE_M, LOOK_MIN_DEPTH_M,
                         LOOK_SETTLE_SEC,
                         posture_pose, picked_by)
 from .place_servo import PlaceServo
@@ -1452,7 +1449,6 @@ class PlaceSkill(PlaceServo):
         `top_p` may be from an earlier look: with `top_w` the top is taken from there, in
         the pelvis now, as the support is.
         """
-        self._tower_shift = None
         top_now = None if top_w is None else self._world_point_in_pelvis(top_w)
         if top_now is not None:
             top_p = top_now
@@ -1461,7 +1457,6 @@ class PlaceSkill(PlaceServo):
             return top_p, top_w
         name, q = support
         shift = tower_aim_shift(top_p, q)
-        self._tower_shift = shift
         aim_p = np.asarray(top_p, dtype=float) + [shift[0], shift[1], 0.0]
         aim_w = None
         if top_w is not None:
@@ -1635,11 +1630,6 @@ class PlaceSkill(PlaceServo):
                 """Return the release corrected on the free hand's camera, or None."""
                 return self._place_servo(run, gh, arm, place, frame_, release_,
                                          getattr(self, '_servo_top_w', None))
-        pair = None
-        if bool(self.get_parameter('place_pair_correction').value) and height <= 0.0:
-            def pair():
-                """Return the pair correction (dx, dy) m, pelvis frame, or None."""
-                return self._pair_correction(arm, place, run, gh)
         ranked = [i for i in ranked if i not in at_limit] + at_limit
         planned_fallback = False
         if not ranked and results and hasattr(self, 'move_frame_to'):
@@ -1704,7 +1694,6 @@ class PlaceSkill(PlaceServo):
             tried += 1
             reached = self._reach_release(
                 run, gh, frame, (pre_p, pre_w), (pose_p, pose_w), label, order, grip=grip,
-                **({'correct': pair} if pair else {}),
                 **({'servo': servo} if servo else {}),
                 **({'planned_carry': True} if planned_fallback else {}))
             if lost is not None:
@@ -1892,7 +1881,7 @@ class PlaceSkill(PlaceServo):
             'transit to the pre-release pose', target_w=pre_w)
 
     def _reach_release(self, run, gh, frame, pre, release, label, order=CARRY_ORDERS[0],
-                       correct=None, planned_carry=False, servo=None, grip=None):
+                       planned_carry=False, servo=None, grip=None):
         """
         Carry `frame` above the release pose, descend onto it and servo it on.
 
@@ -1909,9 +1898,7 @@ class PlaceSkill(PlaceServo):
         straight and unplanned, re-resolved into the live pelvis frame per
         step; the drift fixes after it are unplanned and bounded
         (RELEASE_MAX_SHIFT_M), and skipped without a world anchor. A descent
-        or drift fix that fails backs up to `pre` (_back_up). `correct`: called at
-        `pre` before the descent, returns (dx, dy) m (pelvis) to move the release
-        pose by, or None to keep it (the pair correction). `servo`: called at `pre`
+        or drift fix that fails backs up to `pre` (_back_up). `servo`: called at `pre`
         with (frame, release), returns the release corrected on the free hand's camera
         after descending part of the way (place_servo.py), or None when the arms halted
         or the goal ended.
@@ -1936,13 +1923,6 @@ class PlaceSkill(PlaceServo):
                 self._back_up(frame, pre_p, pre_w, label)
                 return False
             pose_p, pose_w = got
-        shift = correct() if correct is not None else None
-        if shift is not None:
-            pose_p = copy.deepcopy(pose_p)
-            pose_p.position.x += float(shift[0])
-            pose_p.position.y += float(shift[1])
-            if pose_w is not None:
-                pose_w = self._transform_pose(pose_p, 'pelvis', self.world_frame)
         if self._straight_line_move(
                 frame, pose_p, run, gh, DESCENT_STEP_M, LINEAR_APPROACH_SEG_RAD,
                 DESCENT_STEP_SEC, SERVO_LIN_TOL, SERVO_ANG_TOL,
@@ -1961,89 +1941,6 @@ class PlaceSkill(PlaceServo):
                 return True
         self._back_up(frame, pre_p, pre_w, label)
         return False
-
-    def _pair_correction(self, arm, place, run, gh):
-        """
-        Measure the held block against `place` in one head frame; return (dx, dy) m or None.
-
-        Run with the hand at rest at the pre-release pose. Only when the aim stands at
-        least PAIR_MIN_TARGET_X_M ahead of the pelvis (nearer, the head does not see the
-        target's top whole past the hand); both objects are boxed and masked in the
-        same frame, stamped after the call; the target's centre comes from its whole top
-        face, the held block's from its side faces (pair_measure). Every outcome is logged
-        with the estimates; None keeps the planned release.
-        """
-        aim = getattr(self, '_release_top_p', None)
-        held = self.object_memory.held_by(arm)
-        if aim is None or held is None:
-            self.get_logger().info('place: pair: not measured (no aim or no held object known)')
-            return None
-        if aim[0] < PAIR_MIN_TARGET_X_M:
-            self.get_logger().info(
-                f'place: pair: not measured, the target is {aim[0]:.3f} m ahead, under '
-                f'{PAIR_MIN_TARGET_X_M:.2f} m (the head does not see it whole)')
-            return None
-        t0 = self.robot_now()
-        after = stamp_tuple(self.get_clock().now().to_msg())
-        frame = None
-        while self.robot_now() - t0 < LOOK_FRAME_WAIT_SEC:
-            f = self.head_frame()
-            if f is not None and f.stamp > after:
-                frame = f
-                break
-            self._sleep_robot(0.05, threading.Event())
-        if frame is None:
-            self.get_logger().info('place: pair: not measured, no head frame after the rest')
-            return None
-        clouds = {}
-        pinch = self.measured_frame_pose(self.robot.pinch_frames[arm])
-        if pinch is None:
-            self.get_logger().info('place: pair: not measured, no hand pose')
-            return None
-        for name, at in ((place, None), (held, pose_xyz(pinch))):
-            if gh.is_cancel_requested or run.remaining() <= 0.0:
-                return None
-            boxed, why = self.find_box(name, frame, gh, held_at=at)
-            if boxed is None:
-                self.get_logger().info(f'place: pair: not measured, no box for {name!r}: {why}')
-                return None
-            if cut_sides(boxed.box, frame.info.width, frame.info.height):
-                self.get_logger().info(f'place: pair: not measured, {name!r} cut by the edge')
-                return None
-            mask, why = self.segment_one(name, boxed.box, frame.color, gh)
-            if mask is None:
-                self.get_logger().info(f'place: pair: not measured, no mask for {name!r}: {why}')
-                return None
-            clouds[name] = self.frame_to_cloud(frame, mask_array(mask), 'pelvis',
-                                               latest_ok=False)
-        cam = self._transform_pose(pose_at((0.0, 0.0, 0.0)), frame.frame_id, 'pelvis')
-        if cam is None:
-            self.get_logger().info('place: pair: not measured, no head camera TF')
-            return None
-        t_xy, why_t = top_centre(clouds[place])
-        h_xy, why_h = side_centre(clouds[held], (cam.position.x, cam.position.y))
-        took = self.robot_now() - t0
-        if t_xy is None or h_xy is None:
-            self.get_logger().info(
-                f'place: pair: not measured ({why_t or why_h}) after {took:.1f}s')
-            return None
-        # the aim includes the tower bias: hold the block's centre at the aim's offset
-        # from the target's centre
-        bias = np.asarray(aim[:2], dtype=float) - self._target_top_xy()
-        c, why = pair_correction(t_xy, h_xy, bias)
-        self.get_logger().info(
-            f'place: pair: target top centre ({t_xy[0]:.3f}, {t_xy[1]:.3f}), held block '
-            f'centre ({h_xy[0]:.3f}, {h_xy[1]:.3f}), aim ({aim[0]:.3f}, {aim[1]:.3f}) '
-            f'(pelvis, m); '
-            + (f'correction ({c[0] * 100:+.1f}, {c[1] * 100:+.1f}) cm' if c is not None
-               else f'not applied: {why}') + f'; {took:.1f}s')
-        return c
-
-    def _target_top_xy(self):
-        """Return the target's own top centre (pelvis xy, m) the aim was biased from."""
-        aim = np.asarray(self._release_top_p[:2], dtype=float)
-        shift = getattr(self, '_tower_shift', None)
-        return aim if shift is None else aim - np.asarray(shift, dtype=float)
 
     def _back_up(self, frame, pre_p, pre_w, label):
         """

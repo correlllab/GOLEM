@@ -1,4 +1,4 @@
-"""Unified observation term registry for ALMI, FAME, Walk, HOMIE, LMG and residual policies."""
+"""Unified observation term registry for the leg policies ALMI, FAME, Walk and HOMIE."""
 
 from golem_control.observations.registry import (
     ENCODER_KEYS,

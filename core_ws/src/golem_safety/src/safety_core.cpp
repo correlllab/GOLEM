@@ -6,7 +6,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
-#include <cstdlib>
 #include <stdexcept>
 #include <utility>
 
@@ -91,69 +90,26 @@ std::string multiple(double value, double limit)
   return fixed(std::abs(value) / std::abs(limit), 2) + "x";
 }
 
-// Format a double as Python's json module writes a float (its repr): the fewest digits that
-// read back as the same double, in fixed notation for decimal exponents -4..15 (with ".0"
-// when the value is integral) and in scientific notation with an exponent of at least two
-// digits otherwise; NaN, Infinity and -Infinity for the rest.
-std::string python_float(double value)
+// Format a number for an event's JSON: 9 digits, which tell any two floats apart; NaN,
+// Infinity and -Infinity, which Python's json reads, for the rest.
+std::string json_float(double value)
 {
-  if (std::isnan(value)) {
-    return "NaN";
+  if (!std::isfinite(value)) {
+    return std::isnan(value) ? "NaN" : value > 0.0 ? "Infinity" : "-Infinity";
   }
-  if (std::isinf(value)) {
-    return value > 0.0 ? "Infinity" : "-Infinity";
-  }
-  char text[40];
-  for (int digits = 1; digits <= 17; ++digits) {
-    std::snprintf(text, sizeof(text), "%.*e", digits - 1, value);
-    if (std::strtod(text, nullptr) == value) {
-      break;
-    }
-  }
-  std::string scientific = text;  // [-]d[.ddd]e[+-]xx
-  const bool negative = scientific[0] == '-';
-  if (negative) {
-    scientific.erase(0, 1);
-  }
-  const size_t e = scientific.find('e');
-  const int exponent = std::atoi(scientific.c_str() + e + 1);
-  std::string digits = scientific.substr(0, e);
-  digits.erase(std::remove(digits.begin(), digits.end(), '.'), digits.end());
-  while (digits.size() > 1 && digits.back() == '0') {
-    digits.pop_back();
-  }
-  std::string out = negative ? "-" : "";
-  if (exponent >= -4 && exponent < 16) {
-    const size_t integral = static_cast<size_t>(exponent + 1);
-    if (exponent < 0) {
-      out += "0." + std::string(static_cast<size_t>(-exponent - 1), '0') + digits;
-    } else if (digits.size() <= integral) {
-      out += digits + std::string(integral - digits.size(), '0') + ".0";
-    } else {
-      out += digits.substr(0, integral) + "." + digits.substr(integral);
-    }
-  } else {
-    out += digits.substr(0, 1);
-    if (digits.size() > 1) {
-      out += "." + digits.substr(1);
-    }
-    char exponent_text[16];
-    std::snprintf(
-      exponent_text, sizeof(exponent_text), "e%c%02d", exponent < 0 ? '-' : '+',
-      std::abs(exponent));
-    out += exponent_text;
-  }
-  return out;
+  char text[32];
+  std::snprintf(text, sizeof(text), "%.9g", value);
+  return text;
 }
 
-// Round as Python's round(value, 4) does: the events carry times to 4 decimals.
+// Round to 4 decimals, as the events carry times.
 double round4(double value) {return std::round(value * 1e4) / 1e4;}
 
-// Format a time for an event: rounded to 4 decimals, as Python's json writes it.
-std::string json_number(double value) {return python_float(round4(value));}
+// Format a time for an event: rounded to 4 decimals.
+std::string json_number(double value) {return json_float(round4(value));}
 
-// Format a position for an event: rounded to 6 decimals (1 urad), as Python's json writes it.
-std::string json_position(double value) {return python_float(std::round(value * 1e6) / 1e6);}
+// Format a position for an event: rounded to 6 decimals (1 urad).
+std::string json_position(double value) {return json_float(std::round(value * 1e6) / 1e6);}
 
 // Convert s to whole ms on the same clock.
 long long ms(double seconds) {return std::llround(seconds * 1000.0);}
@@ -584,7 +540,7 @@ void SafetyCore::report_quiet(double now)
       raise(
         Event::Warn, [&] {
           return "{\"age\": " + json_number(age) + ", \"event\": \"input_quiet\", " +
-          "\"seconds\": " + python_float(in.stale_seconds) + ", \"source\": " +
+          "\"seconds\": " + json_float(in.stale_seconds) + ", \"source\": " +
           json_string(in.source) + ", \"topic\": " + json_string(in.topic) + "}";
         });
     }
@@ -599,7 +555,7 @@ void SafetyCore::report_quiet(double now)
     raise(
       Event::Warn, [&] {
         return "{\"age\": " + json_number(age) + ", \"event\": \"state_quiet\", " +
-        "\"seconds\": " + python_float(state_seconds) + ", \"topic\": " +
+        "\"seconds\": " + json_float(state_seconds) + ", \"topic\": " +
         json_string(config_.topics.low_state) + "}";
       });
   }
@@ -636,10 +592,10 @@ LowCmd SafetyCore::clipped(InputState & in, const LowCmd & cmd)
         reported[slot] = true;
         raise(
           Event::Warn, [&] {
-            return "{\"commanded\": " + python_float(value) +
+            return "{\"commanded\": " + json_float(value) +
             ", \"event\": \"gain_clipped\", \"gain\": " + json_string(gain) +
             ", \"joint\": " + json_string(profile_.joints[slot].name) + ", \"max\": " +
-            python_float(max) + ", \"source\": " + json_string(in.source) + "}";
+            json_float(max) + ", \"source\": " + json_string(in.source) + "}";
           });
       };
     report_gain(kp_clip_reported_, "kp", motor.kp, limits.kp_max);
@@ -770,7 +726,7 @@ LowCmd SafetyCore::bounded(LowCmd cmd, double now)
           const std::string age =
           bound_state_ ? json_number(now - bound_state_->time) : std::string("null");
           return "{\"age\": " + age + ", \"event\": \"torque_bound_paused\", \"seconds\": " +
-          python_float(limits.total_state_seconds) + "}";
+          json_float(limits.total_state_seconds) + "}";
         });
     }
     // SAFETY: never replace a previously bounded target with the raw command in a gap.

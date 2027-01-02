@@ -41,7 +41,8 @@ The same nodes, executables and remaps on every robot:
   after the first cloud with any TF, then skipped and logged once; a link that
   had a TF and loses it always drops the cloud;
 - `level_odom`: gravity- and floor-aligned `odom`, and `odom → base_footprint`
-  per FAST-LIO odometry, with `body → pelvis` at each odometry stamp. With `load_map`
+  per FAST-LIO odometry, with `body → pelvis` at each odometry stamp; the same pose on
+  `/base_pose` (`geometry_msgs/PoseStamped`, best effort) for `/skill/step`. With `load_map`
   it gives `odom` the saved place's origin (below). With `hold_floor` (H1-2; off on the G1, where it
   is untried) it keeps `odom` level and on the floor against FAST-LIO's drift, below;
 - OctoMap (`/occupied_cells_vis_array`, and by z `/octomap_projected_map`);

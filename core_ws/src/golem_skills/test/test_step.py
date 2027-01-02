@@ -19,6 +19,7 @@ from golem_skills.balance_guard import LeanTrend
 from golem_skills.base import SKILL_ACTIONS
 from golem_skills.odom_watch import OdomWatch
 from golem_skills.onboard import Stack
+from golem_skills.pose_walk import PoseWalk
 from golem_skills.skills.step import (approach_anchor, base_error, bound_move, compose,
                                       corridor_room,
                                       cell_key, edge_cells, edge_known, edge_line_cells,
@@ -344,6 +345,8 @@ class StubNode(StepSkill):
         self.bounds = Bounds()
         self.robot = SimpleNamespace(name='h12')
         self._step_onboard = Controllers(policy='almi', state='running', kind='lower')
+        self._step_pose_walk, self._step_way_t = PoseWalk(), -math.inf
+        self._step_pose_lock = __import__('threading').Lock()
         self._step_explicit, self._step_said = set(), None
 
     def inside_workspace(self, x, y, yaw, start=None):

@@ -9,6 +9,7 @@ Interfaces (unified /control/* namespace):
 - sub /lowstate (unitree_hg/LowState)
 - sub /safety/heartbeat (std_msgs/Bool)
 - sub /cmd_vel, /nav_cmd_vel (geometry_msgs/Twist)
+- sub /nav_cmd_pose (geometry_msgs/PoseStamped), only for a policy that walks to poses
 - pub /safety/lowcmd_lower_in, /safety/lowcmd_upper_in (unitree_hg/LowCmd)
 - pub /control/state (std_msgs/String, latched)
 - pub /control/active_policy (std_msgs/String, latched)
@@ -24,11 +25,12 @@ os.environ['OPENBLAS_NUM_THREADS'] = '1'
 os.environ['OMP_NUM_THREADS'] = '1'
 
 import gc  # noqa: E402
+import math  # noqa: E402
 import sys  # noqa: E402
 import time  # noqa: E402
 
 from ament_index_python.packages import get_package_share_directory  # noqa: E402
-from geometry_msgs.msg import Twist  # noqa: E402
+from geometry_msgs.msg import PoseStamped, Twist  # noqa: E402
 from golem_safety.console import never_wait_for_terminal  # noqa: E402
 import numpy as np  # noqa: E402
 import rclpy  # noqa: E402
@@ -49,6 +51,7 @@ from golem_control.controllers.whole_body import (  # noqa: E402
 )
 from golem_control.ik.goal_search import GoalSearchProcess  # noqa: E402
 from golem_control.inputs.velocity import VelocitySources  # noqa: E402
+from golem_control.inputs.way import TRAINED_AGE, WayInput  # noqa: E402
 from golem_control.lifecycle.prepose import PreposeGate  # noqa: E402
 from golem_control.lifecycle.timing import (  # noqa: E402
     GaitTime,
@@ -81,6 +84,7 @@ STEP_AT_ONCE = 2.0          # periods: a policy tick up to this long is followed
 MIN_QUAT_NORM = 0.5         # an IMU quaternion shorter than this is no attitude
 CMD_VEL_TIMEOUT_S = 0.5
 CMD_VEL_DEADBAND = 0.05
+WAY_FRAME = 'base_footprint'   # of the way left: on the floor under the pelvis, its heading
 POSE_PUBLISH_HZ = 25.0
 BAND_RELEASE_DELAY_S = 1.0
 PREPOSE_RAMP_S = 6.0        # s, the shortest ramp to the pre-pose
@@ -118,6 +122,18 @@ def check_calibration_key(key: str, domain: int) -> None:
     """
     if domain == 0 and key.endswith('_sim'):
         raise ValueError(f"calibration_key {key} is a simulator's: refused on ROS domain 0")
+
+
+def _seconds(stamp) -> float:
+    """Return a message's stamp in s."""
+    return stamp.sec + 1e-9 * stamp.nanosec
+
+
+def _planar(pose) -> tuple[float, float, float]:
+    """Return a geometry_msgs/Pose's x, y (m) and yaw (rad)."""
+    q = pose.orientation
+    yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+    return pose.position.x, pose.position.y, yaw
 
 
 class WholeBodyControlNode(Node):
@@ -170,7 +186,9 @@ class WholeBodyControlNode(Node):
             self._ctrl.search.wait_ready(SEARCH_START_S)
         self._policy_name = explicit_policy_name or policy_key(self._ctrl.cfg.get('source'))
         if self._ctrl.cfg.get('waypoint') is not None:
-            self.get_logger().warn('this policy walks to poses: not released for the real robot')
+            self.get_logger().warn(
+                'this policy walks to poses and has not passed the deploy gate: on the real robot '
+                'only with the gantry attached and the estop in hand')
 
         self._guard = GuardedArms(
             load_guard(self._profile),
@@ -208,6 +226,9 @@ class WholeBodyControlNode(Node):
         self._tilt_check = StandingTiltCheck(self._ctrl.dt, TILT_CHECK_HOLD_S, TILT_CHECK_TOL_DEG)
         self._still = StillThresholds()
         self._vel = VelocitySources(CMD_VEL_TIMEOUT_S, CMD_VEL_DEADBAND)
+        waypoint = self._ctrl.cfg.get('waypoint')
+        self._way = WayInput(waypoint['cap'] if waypoint else 0.0)
+        self._way_ages: list[float] = []         # s, of the pose behind the way at each tick
         self._prepose = PreposeGate(
             list(self._profile.body_joints),
             self._ctrl.default,
@@ -234,6 +255,9 @@ class WholeBodyControlNode(Node):
         self.create_subscription(Bool, '/safety/heartbeat', self._on_heartbeat, 10)
         self.create_subscription(Twist, '/cmd_vel', self._on_cmd_vel, 10)
         self.create_subscription(Twist, '/nav_cmd_vel', self._on_nav_cmd_vel, 10)
+        if waypoint:
+            # SAFETY: only then, so that a sender sees whether its poses are taken
+            self.create_subscription(PoseStamped, '/nav_cmd_pose', self._on_nav_cmd_pose, 10)
         self.create_service(Trigger, '/control/confirm_engage', self._on_confirm)
         self._band_client = self.create_client(Trigger, '/elastic_band/toggle')
 
@@ -364,7 +388,8 @@ class WholeBodyControlNode(Node):
         return 'golem_safety heartbeat timeout' if late else None
 
     def _on_cmd_vel(self, msg: Twist) -> None:
-        """Accept operator /cmd_vel."""
+        """Accept operator /cmd_vel; any of it, zero too, ends a walk on /nav_cmd_pose."""
+        self._way.close(self._clock_now())
         self._vel.receive(
             VelocitySources.OPERATOR,
             np.array([msg.linear.x, msg.linear.y, msg.angular.z]),
@@ -372,12 +397,49 @@ class WholeBodyControlNode(Node):
         )
 
     def _on_nav_cmd_vel(self, msg: Twist) -> None:
-        """Accept Nav2 /nav_cmd_vel."""
+        """Accept Nav2 /nav_cmd_vel; any of it, zero too, ends a walk on /nav_cmd_pose."""
+        # SAFETY: whatever stops a drive sends zeros there
+        self._way.close(self._clock_now())
         self._vel.receive(
             VelocitySources.NAV,
             np.array([msg.linear.x, msg.linear.y, msg.angular.z]),
             self._now(),
         )
+
+    def _on_nav_cmd_pose(self, msg: PoseStamped) -> None:
+        """Take the way left; msg's stamp is that of the measured pose it was worked out from."""
+        now, q, refusal = self._now(), msg.pose.orientation, None
+        if self._state_name != 'engaged':
+            refusal = f'the controller is {self._state_name}'
+        elif msg.header.frame_id != WAY_FRAME:
+            refusal = f'it is in frame {msg.header.frame_id!r}, not {WAY_FRAME}'
+        elif not abs(math.hypot(q.x, q.y, q.z, q.w) - 1.0) < 0.1:
+            refusal = 'its orientation is no unit quaternion'
+        elif self._vel.update(now)[0].any():
+            # SAFETY: whoever drives on velocities keeps the robot
+            refusal = 'a velocity drives the robot'
+        why = self._way.receive(
+            _planar(msg.pose), _seconds(msg.header.stamp), self._clock_now(), now, refusal)
+        if why is not None:
+            self.get_logger().warn(f'/nav_cmd_pose is not walked: {why}',
+                                   throttle_duration_sec=1.0)
+
+    def _clock_now(self) -> float:
+        """Return the time (s) on the clock that stamps are made with."""
+        return self.get_clock().now().nanoseconds * 1e-9
+
+    def _command(self, now: float) -> None:
+        """Give the controller the way left in force, else the velocity."""
+        clock = self._clock_now()
+        age = self._way.age(clock, now)
+        before, way = self._way.held, self._way.update(clock, now)
+        if before:
+            self._way_ages.append(age)
+        if way is not None:
+            self._ctrl.set_waypoint(way)
+            return
+        cmd_vel, _ = self._vel.update(now)
+        self._ctrl.set_velocity_command(float(cmd_vel[0]), float(cmd_vel[1]), float(cmd_vel[2]))
 
     def _on_confirm(self, _request, response):
         """Handle /control/confirm_engage when pre-pose is settled."""
@@ -401,6 +463,8 @@ class WholeBodyControlNode(Node):
 
     def _engage(self, now: float, *, blend: bool = True) -> None:
         """Transition into engaged whole-body control."""
+        # SAFETY: a way from before the engage must not walk the robot then
+        self._way.close(self._clock_now())
         state, _ = self._newest_state()
         self._vel.restart(now)
         self._gait.reset()
@@ -435,6 +499,15 @@ class WholeBodyControlNode(Node):
             times = [took for took, searched in ticks if searched == searching]
             if times:
                 self.get_logger().info(f'{name}: {tick_summary(times, self._ctrl.dt)}')
+        ages, self._way_ages = sorted(self._way_ages), []
+        if ages:
+            median, high, oldest = (
+                1e3 * ages[round(share * (len(ages) - 1))] for share in (0.5, 0.99, 1.0))
+            late = 100.0 * sum(age > TRAINED_AGE for age in ages) / len(ages)
+            self.get_logger().info(
+                f'age of the pose behind the way left at a tick: {median:.0f} ms median, '
+                f'{high:.0f} ms 99 %, {oldest:.0f} ms oldest; {late:.1f} % over the '
+                f'{1e3 * TRAINED_AGE:.0f} ms of the training')
 
     def _publish_body_cmd(self, q: np.ndarray, kp: np.ndarray, kd: np.ndarray) -> None:
         """
@@ -543,10 +616,7 @@ class WholeBodyControlNode(Node):
             return
 
         # Engaged
-        cmd_vel, _ = self._vel.update(now)
-        self._ctrl.set_velocity_command(
-            float(cmd_vel[0]), float(cmd_vel[1]), float(cmd_vel[2])
-        )
+        self._command(now)
         gait_now = now if self._sim_time else start
         self._guard_arms(state, now)
         searching = self._ctrl.searching

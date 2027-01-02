@@ -504,23 +504,22 @@ class WholeBodyController:
             self._waypoint.drive(self._cmd_raw)
             self._cmd_raw = self._waypoint.reference
 
-    def set_waypoint(self, goal: np.ndarray, pose: np.ndarray) -> None:
+    def set_waypoint(self, left: np.ndarray) -> None:
         """
-        Walk to goal from the measured pelvis pose, in place of a velocity; call it every step.
+        Walk the way left, in place of a velocity; call it every step, each time renewed.
 
-        goal, pose: (x m, y m, yaw rad) in one fixed frame, both yaws unwrapped. A goal that
-        changes at all is a new one. The way left stays until the next call: the caller checks that
-        the pose is fresh, and orders zero velocity to end the goal. Raises ValueError for a policy
-        that follows velocities, and, standing from then on, for a value that is not finite.
+        left: x ahead, y to the left (m) and the turn to the left (rad), from where the pelvis is;
+        all zero is to stay. It counts until the next call: the caller checks that the pose behind
+        it is fresh. Raises ValueError for a policy that follows velocities, and, standing from
+        then on, for a value that is not finite.
         """
         if self._waypoint is None:
             raise ValueError('this policy follows velocities and takes no waypoint')
-        goal, pose = (np.asarray(value, dtype=np.float64) for value in (goal, pose))
-        for name, value in (('goal', goal), ('pose', pose)):
-            if value.shape != (3,) or not np.isfinite(value).all():
-                self.set_velocity_command(0.0, 0.0, 0.0)
-                raise ValueError(f'waypoint {name} {value.tolist()}: must be 3 finite numbers')
-        self._waypoint.go_to(goal, pose)
+        left = np.asarray(left, dtype=np.float64)
+        if left.shape != (3,) or not np.isfinite(left).all():
+            self.set_velocity_command(0.0, 0.0, 0.0)
+            raise ValueError(f'way left {left.tolist()}: must be 3 finite numbers')
+        self._waypoint.go_to(left)
         self._cmd_raw = self._waypoint.reference
 
     @property

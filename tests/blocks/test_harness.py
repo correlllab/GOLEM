@@ -381,7 +381,8 @@ class TestClassify(unittest.TestCase):
         """golem_skills' messages map to their classes."""
         for text in ("no mask for 'red block'", "SAM found no 'red block' where it was last seen",
                      "3 objects in the picture are called 'block'; point at the one that is meant",
-                     "2 objects fit 'block' and the box alike", "its place is not in the picture",
+                     "2 objects fit 'block' and the box alike", "its place is below the picture: 0.37 m away now",
+                     "whether its place is in the picture is not known: no transform to cam",
                      "expected 'red block' at pelvis (0.40, 0.10, 0.02), and did not find it there"):
             self.assertEqual(H.message_class(text), "detect", text)
         self.assertEqual(H.message_class("the gripper closed on nothing (2.0 mm)"), "empty_grip")

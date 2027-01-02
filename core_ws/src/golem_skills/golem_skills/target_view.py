@@ -64,6 +64,23 @@ def project_box(corners, k, width, height):
     return [float(b) for b in box] if wide > 0.0 and high > 0.0 else None
 
 
+def where_outside(corners, k, width, height):
+    """
+    Return where (8, 3) optical-frame corners without a project_box lie: 'below the picture'.
+
+    `k`, `width`, `height`: as in project_box. By the corners' middle, in the picture's own
+    directions, whichever way the camera is turned.
+    """
+    c = np.asarray(corners, dtype=float)
+    if c[:, 2].min() < MIN_CORNER_DEPTH_M:
+        return 'behind the camera or too near it'
+    x, y, z = c.mean(axis=0)
+    u, v = k[0] * x / z + k[2], k[4] * y / z + k[5]
+    sides = [word for word, beyond in (('above', v < 0.0), ('below', v > height),
+                                       ('left of', u < 0.0), ('right of', u > width)) if beyond]
+    return f'{" and ".join(sides)} the picture' if sides else 'cut by the edge of the picture'
+
+
 def same_object_place(cloud, corners):
     """
     Return None when an (N, 3) cloud can be the object at `corners` (same frame), else why not.

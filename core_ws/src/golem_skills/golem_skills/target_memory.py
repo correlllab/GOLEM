@@ -55,6 +55,8 @@ FRESH_MAX_AGE_SEC = 180.0
 FRESH_MAX_MOVED_M = 0.15
 # what may write an entry
 SOURCES = ('head', 'left_hand', 'right_hand', 'placed', 'grasped', 'pointed')
+# the sources that are a camera's view of the object, where it stood then
+SEEN_SOURCES = ('head', 'left_hand', 'right_hand')
 # the sources whose entries fresh() accepts: a hand camera's view of the top face, or
 # a place's release with the top known (in the Blocks sim the released blocks stood
 # 1-9 mm from where the release put them; the verification look's own measure of the

@@ -500,6 +500,9 @@ def test_a_known_object_that_is_gone_is_expected_not_replaced():
     assert found is None and why.startswith(
         "expected 'cube' at pelvis (0.27, 0.20, -0.19), its place 40 s ago (head)")
     assert 'point at it again' in why and 'head camera: no mask' in why
+    # a look that failed says where the memory places it, and nothing of a reach nobody checked
+    assert 'aimed look: no box (remembered at pelvis (0.27, 0.20, -0.19) m)' in why
+    assert 'reach' not in why
     assert f.object_memory.recall('cube').doubted
     assert not f.find_target('cube', RUN, GH, ['left'], f.head)[1].startswith('expected')
 

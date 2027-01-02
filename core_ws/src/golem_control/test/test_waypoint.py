@@ -2,7 +2,7 @@
 
 import time
 
-from golem_control.controllers.waypoint import check_waypoint, way_left, WaypointCommand
+from golem_control.controllers.waypoint import check_waypoint, WaypointCommand
 from golem_control.controllers.whole_body_export import check_export
 import numpy as np
 import pytest
@@ -45,58 +45,53 @@ def command():
     return WaypointCommand(BLOCK, EPS, SHARE)
 
 
-def test_way_left_is_in_the_heading_frame_with_an_unwrapped_turn():
-    """A goal ahead in the world is beside a robot that looks left; a turn keeps its direction."""
-    left = way_left(np.array([1.0, 0.0, 0.0]), np.array([0.0, 0.0, np.pi / 2]))
-    np.testing.assert_allclose(left, [0.0, -1.0, -np.pi / 2], atol=1e-12)
-    assert way_left(np.array([0, 0, 3.5]), np.zeros(3))[2] == np.pi
-
-
 def test_a_far_goal_is_shown_at_the_cap_on_its_line():
     """A goal 5 m away is shown 1 m away in the same direction."""
     waypoint = command()
-    waypoint.go_to(np.array([3.0, 4.0, 0.2]), np.zeros(3))
+    waypoint.go_to(np.array([3.0, 4.0, 0.2]))
     np.testing.assert_allclose(waypoint.left, [0.6, 0.8, 0.2])
     np.testing.assert_allclose(waypoint.reference, [0.3, 0.4, 0.4])
 
 
 def test_arrival_has_the_trainings_memory():
     """The robot arrives within 1.5 cm and 0.04 rad and walks again past 5 cm or 0.12 rad."""
-    waypoint, goal = command(), np.zeros(3)
-    states = []
+    waypoint, states = command(), []
     for x, yaw in ((0.2, 0), (0.02, 0), (0.01, 0.05), (0.01, 0.03), (0.04, 0.1), (0.06, 0),
-                   (0.04, 0), (0.0, 0), (0.0, 0.13)):
-        waypoint.go_to(goal, np.array([x, 0.0, yaw]))
+                   (0.04, 0), (0.001, 0), (0.0, 0.13)):
+        waypoint.go_to(np.array([x, 0.0, yaw]))
         states.append(waypoint.arrived)
     assert states == [False, False, False, True, True, False, False, True, False]
 
 
-def test_a_new_goal_is_walked_to_however_near():
-    """A goal 3 cm away is no rest of the last one: the robot walks to it, after a stand too."""
-    waypoint, here = command(), np.zeros(3)
-    for goal in ((0.0, 0.0, 0.0), (0.03, 0.0, 0.0)):
-        waypoint.go_to(np.array(goal), here)
-    assert not waypoint.arrived
-    waypoint.stand()
-    waypoint.go_to(np.array([0.03, 0.0, 0.0]), here)
-    assert not waypoint.arrived
+def test_a_way_after_a_stand_is_walked_however_short():
+    """3 cm are no rest of the last walk: after a stand, or an order to stay, they're walked."""
+    waypoint, short = command(), np.array([0.03, 0.0, 0.0])
+    for stay in (waypoint.stand, lambda: waypoint.go_to(np.zeros(3))):
+        waypoint.go_to(np.array([0.01, 0.0, 0.0]))
+        assert waypoint.arrived
+        waypoint.go_to(short)
+        assert waypoint.arrived, 'under the restart limits'
+        stay()
+        assert waypoint.arrived
+        waypoint.go_to(short)
+        assert not waypoint.arrived
 
 
-def test_resume_sets_the_memory_for_any_next_goal():
-    """A robot resumed as arrived stands 3 cm from a goal it has not seen, and then goes on."""
+def test_resume_sets_the_memory_for_the_next_way():
+    """A robot resumed as arrived stands with 3 cm left; resumed as walking it goes on."""
     waypoint = command()
     for arrived in (True, False):
         waypoint.resume(arrived)
-        waypoint.go_to(np.array([0.03, 0.0, 0.0]), np.zeros(3))
+        waypoint.go_to(np.array([0.03, 0.0, 0.0]))
         assert waypoint.arrived is arrived
 
 
 def test_the_reference_never_asks_to_stand_before_the_goal():
     """With 2 cm left the speed is under the gait's gate, so a small turn keeps the gait going."""
     waypoint = command()
-    waypoint.go_to(np.array([1.0, 0.0, 0.0]), np.zeros(3))
+    waypoint.go_to(np.array([1.0, 0.0, 0.0]))
     for turn, sign in ((0.0, 1.0), (-0.01, -1.0)):
-        waypoint.go_to(np.array([0.02, 0.0, turn]), np.zeros(3))
+        waypoint.go_to(np.array([0.02, 0.0, turn]))
         np.testing.assert_allclose(waypoint.reference, [0.04, 0.0, sign * 2 * EPS])
 
 
@@ -174,14 +169,14 @@ def test_each_actor_sees_its_part_of_a_velocity():
     np.testing.assert_allclose(seen(controller, 'legs', 'gait_phase_cos'), 1.0)
 
 
-def test_set_waypoint_walks_to_a_pose_and_reset_forgets_it():
-    """A goal shows the legs its way left; a reset stands still, and so does a zero velocity."""
+def test_set_waypoint_walks_the_way_left_and_reset_forgets_it():
+    """The legs see the way left; a reset stands still, and so does a zero velocity."""
     controller = make_controller(**pose_policy())
     state = state_at(controller.default)
     controller.reset(state)
     for forget in (lambda: controller.reset(state),
                    lambda: controller.set_velocity_command(0.0, 0.0, 0.0)):
-        controller.set_waypoint((0.3, 0.0, 0.0), (0.1, 0.0, 0.0))
+        controller.set_waypoint((0.2, 0.0, 0.0))
         controller.step(state)
         np.testing.assert_allclose(seen(controller, 'legs', 'waypoint'), [0.2, 0.0, 0.0])
         np.testing.assert_allclose(seen(controller, 'arms', 'waypoint_velocity'), [0.4, 0, 0])
@@ -194,14 +189,14 @@ def test_set_waypoint_walks_to_a_pose_and_reset_forgets_it():
 
 
 def test_set_waypoint_refuses_what_is_not_finite():
-    """SAFETY: a pose that is no number stops the walk, and no old way left stays."""
+    """SAFETY: a way that is no number stops the walk, and no old way left stays."""
     controller = make_controller(**pose_policy())
     state = state_at(controller.default)
     controller.reset(state)
-    for goal, pose in (((np.nan, 0, 0), (0, 0, 0)), ((0, 0, 0), (0, np.inf, 0)), ((0, 0), (0, 0))):
-        controller.set_waypoint((1.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+    for left in ((np.nan, 0, 0), (0, np.inf, 0), (0, 0)):
+        controller.set_waypoint((1.0, 0.0, 0.0))
         with pytest.raises(ValueError, match='finite'):
-            controller.set_waypoint(goal, pose)
+            controller.set_waypoint(left)
         controller.step(state)
         assert controller.arrived
         assert not seen(controller, 'legs', 'waypoint').any()
@@ -213,7 +208,7 @@ def test_a_velocity_policy_takes_no_waypoint():
     controller = make_controller(legs)
     controller.reset(state_at(controller.default))
     with pytest.raises(ValueError, match='follows velocities'):
-        controller.set_waypoint(np.zeros(3), np.zeros(3))
+        controller.set_waypoint(np.zeros(3))
     controller.set_velocity_command(0.3, 0.0, 0.0)
     controller.step(state_at(controller.default))
     share = 1.0 - np.exp(-controller.dt / controller.command_filter_tau)

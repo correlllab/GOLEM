@@ -8,7 +8,7 @@ loco-manipulation game). No ROS here.
 
 import numpy as np
 
-__all__ = ['KEYS', 'WaypointCommand', 'check_waypoint', 'way_left']
+__all__ = ['KEYS', 'WaypointCommand', 'check_waypoint']
 
 # the keys of an export's `waypoint` block
 KEYS = (
@@ -49,16 +49,6 @@ def _at_most(xy: np.ndarray, length: float) -> np.ndarray:
     return xy * (length / norm) if norm > length else xy
 
 
-def way_left(goal: np.ndarray, pose: np.ndarray) -> np.ndarray:
-    """
-    Return the way from pose to goal: x, y (m) in pose's heading frame and the turn (rad).
-
-    goal, pose: (x, y, yaw) in one fixed frame, both yaws unwrapped; the turn is in [-pi, pi].
-    """
-    (dx, dy, turn), (cos, sin) = goal - pose, (np.cos(pose[2]), np.sin(pose[2]))
-    return np.array([cos * dx + sin * dy, cos * dy - sin * dx, np.clip(turn, -np.pi, np.pi)])
-
-
 class WaypointCommand:
     """
     Keep what the actors see of the command: the way left and the velocity that closes it.
@@ -87,7 +77,7 @@ class WaypointCommand:
         and drift of it.
         """
         self._set(np.zeros(3), np.zeros(3), arrived=True)
-        self._forget_goal()
+        self._reached = False
 
     def drive(self, velocity: np.ndarray) -> None:
         """Walk at velocity (m/s, m/s, rad/s): the goal stays as far ahead as asks for it."""
@@ -96,36 +86,32 @@ class WaypointCommand:
             return
         velocity = self._held(np.asarray(velocity, dtype=np.float64))
         self._set(velocity / self._gains, velocity, arrived=False)
-        self._forget_goal()
+        self._reached = False
 
-    def go_to(self, goal: np.ndarray, pose: np.ndarray) -> None:
+    def go_to(self, left: np.ndarray) -> None:
         """
-        Walk from the measured pose to goal, as way_left takes them; call it every step.
+        Walk the way left: x, y (m) in the heading frame and the turn (rad); call it every step.
 
-        A new goal is walked to however near it is; one reached, only past the restart limits.
+        Nothing left is stand(). The first way after that is walked however short it is over the
+        arrival limits; once arrived, only one past the restart limits is.
         """
-        cfg, left = self.cfg, way_left(goal, pose)
-        if self._goal is not None and not np.array_equal(goal, self._goal):
-            self._reached = False
-        self._goal = np.array(goal)
+        if not left.any():
+            self.stand()
+            return
+        cfg = self.cfg
         distance, turn = float(np.linalg.norm(left[:2])), abs(float(left[2]))
         near = 'restart' if self._reached else 'arrive'
         self._reached = distance < cfg[f'{near}_pos'] and turn < cfg[f'{near}_yaw']
-        left = np.append(_at_most(left[:2], cfg['cap']), left[2])
+        left = np.append(_at_most(left[:2], cfg['cap']), np.clip(left[2], -np.pi, np.pi))
         self._set(left, np.zeros(3) if self._reached else self._closing(left), self._reached)
 
     def resume(self, arrived: bool) -> None:
-        """Make the next go_to go on from arrived, whatever its goal."""
+        """Make the next go_to go on from arrived."""
         self.arrived = self._reached = bool(arrived)
-        self._goal = None
 
     def _set(self, left: np.ndarray, reference: np.ndarray, arrived: bool) -> None:
         """Store what the actors see."""
         self.left, self.reference, self.arrived = left, reference, arrived
-
-    def _forget_goal(self) -> None:
-        """Make the next goal a new one."""
-        self._goal, self._reached = None, False
 
     def _held(self, velocity: np.ndarray) -> np.ndarray:
         """Return velocity within max_speed and max_turn_rate."""

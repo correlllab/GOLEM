@@ -21,6 +21,7 @@ BAG_TOPICS = (
     '/estop/triggered', '/estop/plugged_in',
     # which policy ran and what it was asked to do
     '/control/state', '/control/active_policy', '/cmd_vel', '/nav_cmd_vel', '/workspace/state',
+    '/nav_cmd_pose', '/base_pose',
     # the hands
     '/left_grasp_frame_pose', '/right_grasp_frame_pose',
     '/left/gripper/state', '/right/gripper/state',

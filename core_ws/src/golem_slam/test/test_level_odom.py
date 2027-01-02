@@ -98,8 +98,9 @@ def test_level_odom_follows_base():
     from golem_slam.level_odom import LevelOdom
 
     buffer = Buffer()
-    published = []
+    published, poses = [], []
     node = SimpleNamespace(
+        pose_pub=SimpleNamespace(publish=poses.append),
         odom_from_world=(np.eye(3), np.zeros(3)), pending_odometry=None,
         tf_buffer=buffer, body_frame='body',
         base_frame='pelvis', odom_frame='odom', footprint_frame='base_footprint',
@@ -134,6 +135,10 @@ def test_level_odom_follows_base():
     assert published[-1].header.stamp.sec == 3
     LevelOdom._retry_odometry(node)  # nothing pending once published
     assert len(published) == 3
+    # /base_pose says the same, with the same stamps
+    assert [(p.header.frame_id, p.header.stamp.sec, p.pose.position.x, p.pose.orientation.w)
+            for p in poses] == [('odom', t.header.stamp.sec, t.transform.translation.x,
+                                 t.transform.rotation.w) for t in published]
 
 
 def test_motion_spread_accepts_sample_lists():

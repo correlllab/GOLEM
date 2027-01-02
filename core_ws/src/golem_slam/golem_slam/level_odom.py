@@ -33,7 +33,8 @@ odom -> base_footprint: the ``base_frame`` (pelvis) position projected onto the
 floor (z = 0) with its yaw only. body -> pelvis moves with the torso joints
 (body_to_pelvis.py), so each message takes the one at its own stamp; a message
 whose stamp TF has not reached yet is retried every 20 ms until it has, or a
-newer message replaces it. With ``hold_floor`` it also keeps odom level on the floor against
+newer message replaces it. The same pose goes out on ``/base_pose``, for a sender that has no
+time to follow all of TF. With ``hold_floor`` it also keeps odom level on the floor against
 FAST-LIO's drift: each LOOK s of ``cloud`` that show the floor on enough sides turn and lift
 odom -> camera_init a little (floor_hold.py). SAFETY: that transform stays a static one. A
 new value counts for every stamp at once, so a cloud still on its way lies a few millimetres off
@@ -54,7 +55,7 @@ os.environ['OMP_NUM_THREADS'] = '1'
 
 import numpy as np  # noqa: E402
 import rclpy  # noqa: E402
-from geometry_msgs.msg import TransformStamped  # noqa: E402
+from geometry_msgs.msg import PoseStamped, TransformStamped  # noqa: E402
 from nav_msgs.msg import Odometry  # noqa: E402
 from rclpy.node import Node  # noqa: E402
 from rclpy.qos import qos_profile_sensor_data  # noqa: E402
@@ -175,6 +176,7 @@ class LevelOdom(Node):
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.broadcaster = StaticTransformBroadcaster(self)
         self.footprint_broadcaster = TransformBroadcaster(self)
+        self.pose_pub = self.create_publisher(PoseStamped, '/base_pose', qos_profile_sensor_data)
 
         self.imu_sub = self.create_subscription(Imu, 'imu', self._on_imu,
                                                 qos_profile_sensor_data)
@@ -377,6 +379,10 @@ class LevelOdom(Node):
         t.transform.rotation.z = float(np.sin(yaw / 2.0))
         t.transform.rotation.w = float(np.cos(yaw / 2.0))
         self.footprint_broadcaster.sendTransform(t)
+        pose = PoseStamped(header=t.header)
+        pose.pose.position.x, pose.pose.position.y = float(t_op[0]), float(t_op[1])
+        pose.pose.orientation = t.transform.rotation
+        self.pose_pub.publish(pose)
 
 
 def main(args=None):

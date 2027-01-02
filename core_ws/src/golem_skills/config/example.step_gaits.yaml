@@ -7,7 +7,8 @@
 # parameters (skills/step.py STEP_PARAMS documents each, with its unit); the rest keep their
 # defaults, and one set on the skills node itself wins.
 PPO-2026-01-31_1200_Example/agent_100:
-  step_profile: lmg                    # lmg for every lmg_deploy policy
+  step_profile: lmg                    # lmg for a policy that follows velocities; pose for one that
+                                       # walks to poses, which needs none of the settings below
   step_lmg_coast_sec: 2.2              # s after a stop until the base has come to rest
   step_lmg_stop_lag: 0.8               # s, forward: coast (m) over the speed at the stop (m/s)
   step_lmg_stop_lag_back: 0.3          # s, the same walking back; negative: as forward

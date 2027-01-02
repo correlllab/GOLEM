@@ -57,6 +57,10 @@ its axis (lmg_stop_lag); an approach's last stage is one such hold instead of pu
 (_step_creep_lmg). Under lmg the direct cap on a translation is `step_lmg_max_lin`, so a
 table approach is one hold.
 
+`step_profile` pose sends a policy that walks to poses the way left to the target instead of
+velocities, renewed with each measured pose (_step_drive_pose, pose_walk). Every check above
+stays; any velocity, the exit's zeros too, ends that walk.
+
 With step_lmg_coast_* set (measured per policy, `step_gait`), each pass is instead one walk aimed
 so that the measured coast after its stop ends on the target (_step_drive_aimed, lmg_aim), after
 a turn in place when the yaw is far off. Only a walk whose stop and landing keep the clearances
@@ -72,24 +76,26 @@ import threading
 import time
 
 from custom_ros_messages.action import SkillStep
-from geometry_msgs.msg import Twist
+from geometry_msgs.msg import PoseStamped, Twist
 from golem_slam.floor_map import ASSUMED, FLOOR, FloorMap
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py import point_cloud2
 import numpy as np
-from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+from rclpy.qos import DurabilityPolicy, qos_profile_sensor_data, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from rcl_interfaces.msg import ParameterDescriptor, SetParametersResult
 from tf2_ros import TransformException
 from visualization_msgs.msg import Marker
 
 from .. import step_gaits
-from ..onboard import choose, Onboard, refusal
+from ..onboard import choose, Onboard, refusal, WHOLE_BODY_NODE
 from ..balance_guard import (LEG_STATE_MAX_AGE_SEC, LEG_TREND_MARGIN_RAD, LEG_TREND_RATE_RAD_S,
                              LeanTrend, lean_warning, worst_margin)
 from ..actions.execution import MotionRun
 from ..odom_watch import OdomWatch
 from ..perception_utils import transform_to_matrix
+from ..pose_walk import POSE_PAUSE_SEC, PoseWalk
 from ..reach_model import support_edges
 from ..robots import ARMS
 from ..step_way import arm_balls, arms_outline, cell_in_the_way, hand_radius, Outline
@@ -112,6 +118,10 @@ ODOM_FRAME = 'odom'
 BASE_FRAME = 'base_footprint'
 MAP_FRAME = 'map'
 CMD_VEL_TOPIC = '/cmd_vel'
+# where golem_control takes the way left for a policy that walks to poses
+NAV_CMD_POSE_TOPIC = '/nav_cmd_pose'
+# golem_slam's measured pose of the base in odom
+BASE_POSE_TOPIC = '/base_pose'
 # s of wall time a step waits for the controllers' latched messages, and between looks
 ONBOARD_WAIT_SEC = 2.0
 ONBOARD_POLL_SEC = 0.05
@@ -382,7 +392,8 @@ STEP_PARAMS = {
                                    'support (unmeasured)'),
     'step_profile': (
         'almi', 'how the skill drives /cmd_vel: almi (the default: a command re-aimed at every '
-                'tick, scaled to step_min_cmd, pulses for small moves) or lmg (lmg_deploy\'s '
+                'tick, scaled to step_min_cmd, pulses for small moves), pose (a policy that walks '
+                'to poses gets the way left on /nav_cmd_pose) or lmg (lmg_deploy\'s '
                 'Skills policy, trained on held commands: each pass is a translation hold, '
                 'then a turn hold, each one fixed command never re-aimed, stopped on the '
                 'predicted position; no pulses and no forward coast; the stall window is '
@@ -484,7 +495,7 @@ LMG_AIM_MIN_TURN_SEC = 0.5
 LMG_RETREAT_M = 0.35
 
 # step_profile values
-PROFILES = ('almi', 'lmg')
+PROFILES = ('almi', 'lmg', 'pose')
 
 
 # The skill's parameters as attributes: STEP_PARAMS' names without the `step_` prefix
@@ -503,12 +514,19 @@ def profile_config(cfg):
 
     almi: unchanged. lmg: the stall window is lmg_stall_sec, the direct cap on a translation
     lmg_max_lin, and no pulses, forward coast or yaw springback (a hold stops on the predicted
-    position instead); the settle and the gap between holds last at least lmg_coast_sec.
+    position instead); the settle and the gap between holds last at least lmg_coast_sec. pose: no
+    pulses, yaw springback or coasts of any kind, for the policy ends its walk itself.
     """
     if cfg.profile not in PROFILES:
         raise ValueError(f'step_profile must be one of {PROFILES}, not {cfg.profile!r}')
     if cfg.profile == 'almi':
         return cfg
+    if cfg.profile == 'pose':
+        still = (0.0, 0.0, 0.0)
+        return replace(cfg, pulse_below=0.0, pulse_below_yaw=0.0, forward_coast=0.0,
+                       yaw_springback=0.0, lmg_coast_forward=still, lmg_coast_back=still,
+                       lmg_coast_left=still, lmg_coast_right=still, lmg_coast_turn_left=still,
+                       lmg_coast_turn_right=still)
     return replace(cfg, stall_sec=cfg.lmg_stall_sec, max_lin=cfg.lmg_max_lin, pulse_below=0.0,
                    pulse_below_yaw=0.0, forward_coast=0.0, yaw_springback=0.0,
                    zero_sec=max(cfg.zero_sec, cfg.lmg_coast_sec),
@@ -1258,6 +1276,14 @@ class StepSkill:
         self._step_said = None
         self._step_onboard = Onboard(self, self._step_choice)
         self._step_cmd_pub = self.create_publisher(Twist, CMD_VEL_TOPIC, 10)
+        self._step_way_pub = self.create_publisher(PoseStamped, NAV_CMD_POSE_TOPIC, 10)
+        self._step_pose_walk, self._step_pose_lock = PoseWalk(), threading.Lock()
+        # robot time of the last way left that was sent
+        self._step_way_t = -math.inf
+        # one at a time: a pose overtaken by a later one is not sent
+        self.create_subscription(PoseStamped, BASE_POSE_TOPIC, self._step_on_base_pose,
+                                 qos_profile_sensor_data,
+                                 callback_group=MutuallyExclusiveCallbackGroup())
         # the publisher on Nav2's own topic, or None; and whether the step sends there
         self._step_nav_pub = None
         self._step_to_nav = False
@@ -1631,7 +1657,12 @@ class StepSkill:
         self._step_to_nav = self._step_nav_pub is not None and stack.whole_body
 
     def _step_publish(self, cmd):
-        """Publish `cmd` (vx, vy, wz) where the controller takes it; remember it as our own."""
+        """
+        Publish `cmd` (vx, vy, wz) where the controller takes it; remember it as our own.
+
+        Any velocity ends a walk to a pose, here as in the controller.
+        """
+        self._step_end_pose_walk()
         cmd = tuple(float(v) for v in cmd)
         if cmd != (0.0, 0.0, 0.0):
             self._step_zero_since = None
@@ -1660,6 +1691,36 @@ class StepSkill:
         if self._step_to_nav:
             self._step_operator_t = now
         self._step_foreign_t = now
+
+    def _step_on_base_pose(self, msg):
+        """Take the measured pose; send the way left from it while a walk to a pose goes on."""
+        if msg.header.frame_id != ODOM_FRAME:
+            return
+        q, at = msg.pose.orientation, msg.pose.position
+        yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        stamp = Time.from_msg(msg.header.stamp).nanoseconds * 1e-9
+        # SAFETY: sent under the lock, so that no way follows the zeros that end a walk
+        with self._step_pose_lock:
+            now = self.robot_now()
+            left = self._step_pose_walk.receive((at.x, at.y, yaw), stamp, self._step_clock(), now)
+            if left is None:
+                return
+            way = PoseStamped()
+            way.header.frame_id, way.header.stamp = BASE_FRAME, msg.header.stamp
+            way.pose.position.x, way.pose.position.y = float(left[0]), float(left[1])
+            way.pose.orientation.z = math.sin(left[2] / 2.0)
+            way.pose.orientation.w = math.cos(left[2] / 2.0)
+            self._step_way_pub.publish(way)
+            self._step_way_t = now
+
+    def _step_clock(self):
+        """Return the time (s) on the clock that stamps are made with."""
+        return self.get_clock().now().nanoseconds * 1e-9
+
+    def _step_end_pose_walk(self):
+        """Send no more ways left."""
+        with self._step_pose_lock:
+            self._step_pose_walk.stop()
 
     def _step_on_nav_cmd_vel(self, msg):
         """
@@ -2180,6 +2241,8 @@ class StepSkill:
 
     def _step_drive(self, run, cfg, phase):
         """Command /cmd_vel at STEP_RATE_HZ until the base is within tolerance (or raise)."""
+        if cfg.profile == 'pose':
+            return self._step_drive_pose(run, cfg, phase)
         if cfg.profile == 'lmg':
             return self._step_drive_lmg(run, cfg, phase)
         watch = StallWatch(cfg.stall_sec, cfg.stall_lin, cfg.stall_ang)
@@ -2236,6 +2299,61 @@ class StepSkill:
             self._step_publish(last)
             self._step_feedback(run, phase, err, self._step_total)
             self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
+
+    def _step_drive_pose(self, run, cfg, phase):
+        """
+        Let the policy walk to the target on the way left to it, until it stands (or raise).
+
+        Done is a base that walked and makes no more progress for step_rearm_sec, within tolerance
+        or not: the policy stands once it has arrived by its own limits, and the caller corrects.
+        """
+        # a recorder listens there too
+        if not any(info.node_name == WHOLE_BODY_NODE for info in
+                   self.get_subscriptions_info_by_topic(NAV_CMD_POSE_TOPIC)):
+            raise _StepEnd(R.REFUSED, 'step_profile is pose, but the running controller takes no '
+                                      f'poses on {NAV_CMD_POSE_TOPIC}')
+        self._step_leg_check(run, cfg)
+        self._step_walked = True
+        # SAFETY: the last zero must be there before the first way, which it would end
+        self._sleep_robot(max(2.0 / STEP_RATE_HZ,
+                              self._step_way_t + POSE_PAUSE_SEC - self.robot_now()),
+                          threading.Event())
+        self._step_zero_since = None   # walking: _step_leg_check's rule for a base at rest is off
+        begin = self._step_odom(cfg)
+        rest = StallWatch(cfg.rearm_sec, cfg.stall_lin, cfg.stall_ang)
+        stall = StallWatch(cfg.stall_sec, cfg.stall_lin, cfg.stall_ang)
+        samples = deque()
+        self.get_logger().info(f'step: {phase} from error {_fmt(self._step_err(cfg))}, as a pose')
+        try:
+            with self._step_pose_lock:
+                why = self._step_pose_walk.start(self._step_target, self._step_clock(),
+                                                 self.robot_now())
+            while True:
+                # SAFETY: a walk that ended is not begun again by itself
+                if why is not None:
+                    raise _StepEnd(R.HALTED, f'the walk to the pose ended: {why}; left '
+                                   + _fmt(self._step_err(cfg)))
+                self._step_check(run, cfg)
+                self._step_guard(run, cfg)
+                now = self.robot_now()
+                samples.append((now, *self._step_odom(cfg)))
+                while samples[0][0] < now - cfg.filter_sec:
+                    samples.popleft()
+                err = base_error(mean_pose(samples), self._step_target)
+                resting, stalled = rest.update(now, err), stall.update(now, err)
+                walked = not within_tolerance(relative(begin, samples[-1][1:]), cfg, 0.5)
+                if resting and (walked or within_tolerance(err, cfg)):
+                    self.get_logger().info(f'step: {phase} walked to the pose: left {_fmt(err)}')
+                    return
+                if stalled:
+                    raise _StepEnd(R.STALLED, f'the base made no progress for {cfg.stall_sec:.1f}'
+                                              f' s on its way to the pose: left {_fmt(err)}')
+                self._step_feedback(run, phase, err, self._step_total)
+                self._sleep_robot(1.0 / STEP_RATE_HZ, threading.Event())
+                with self._step_pose_lock:
+                    why = self._step_pose_walk.check(self._step_clock(), self.robot_now())
+        finally:
+            self._step_end_pose_walk()
 
     def _step_drive_lmg(self, run, cfg, phase):
         """
@@ -2432,7 +2550,7 @@ class StepSkill:
 
     def _step_creep_lmg(self, run, cfg, approach):
         """
-        Walk an approach's rest as one forward hold under profile lmg; return the room ahead.
+        Walk an approach's rest as one forward hold or walk to a pose; return the room ahead.
 
         From rest, the obstacle `ahead` (m) more than creep_band past `approach` is walked
         to `approach` from it, the yaw kept, then the room is measured at rest again.
@@ -2443,16 +2561,16 @@ class StepSkill:
                                f'(asked {approach:.2f} m)')
         if ahead <= approach + cfg.creep_band:
             return ahead
-        # SAFETY: approach is at least step_forward_clearance, the hold stops on the pose
-        # predicted step_lmg_stop_lag ahead, and _step_guard steps back from an obstacle
-        # nearer than step_stop_distance while it runs
+        # SAFETY: approach is at least step_forward_clearance, a hold stops on the pose
+        # predicted step_lmg_stop_lag ahead (a walk to a pose where the policy arrives), and
+        # _step_guard steps back from an obstacle nearer than step_stop_distance meanwhile
         self._step_target = compose(self._step_odom(cfg), ahead - approach, 0.0, 0.0)
         if cfg.lmg_creep_tol > 0.0:
             # a creep is longer than creep_band, which a coarse lin_tol would leave unwalked
             creep = replace(cfg, lin_tol=min(cfg.lmg_creep_tol, cfg.creep_band))
-            self._step_drive_lmg(run, creep, 'approach')
+            self._step_drive(run, creep, 'approach')
         else:
-            self._step_drive_lmg(run, cfg, 'approach')
+            self._step_drive(run, cfg, 'approach')
         ahead = self._step_still_ahead(run, cfg)
         self.get_logger().info(f'step: approach: {ahead:.3f} m from the obstacle ahead after '
                                'the hold')
@@ -2759,7 +2877,7 @@ class StepSkill:
                 done = 'reached: residual ' + _fmt(miss)
             else:
                 walk = (self._step_approach_aimed if aimed_approach
-                        else self._step_creep_lmg if cfg.profile == 'lmg' else self._step_creep)
+                        else self._step_creep if cfg.profile == 'almi' else self._step_creep_lmg)
                 ahead = walk(run, cfg, approach)
                 done = f'reached {ahead:.2f} m from the obstacle ahead (asked {approach:.2f} m)'
             # SAFETY: a stance whose legs lean on is no place to start arm work

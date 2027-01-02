@@ -23,6 +23,7 @@ import re
 import xml.etree.ElementTree as ElementTree
 
 from ament_index_python.packages import get_package_share_directory
+from golem_bringup import lmg
 from golem_bringup.drivers import DRIVERS
 from golem_bringup.h12_footprint import h12_footprint
 from golem_bringup.lmg import NAV_CMD_VEL_TOPIC
@@ -327,11 +328,78 @@ def test_lmg_sim_is_not_guarded(monkeypatch):
     """lmg_sim has no refusal of its own on a sim domain."""
     monkeypatch.setenv('ROS_DOMAIN_ID', '193')
     description = _load('lmg_sim.launch.py').generate_launch_description()
-    assert not any(isinstance(entity, OpaqueFunction) for entity in description.entities)
+    context = _context(description)
+    functions = [e for e in description.entities if isinstance(e, OpaqueFunction)]
+    # the policy's check alone, which the shipped policy passes
+    assert len(functions) == 1 and not functions[0].execute(context)
+
+
+def _policies(folder, **exports):
+    """Write a policy folder per export, and return the path that holds them."""
+    for name, export in exports.items():
+        (folder / name).mkdir(parents=True)
+        (folder / name / 'export.yaml').write_text(yaml.safe_dump(export))
+    return str(folder)
+
+
+def test_nav_format_and_the_export_must_match(tmp_path):
+    """SAFETY: a policy of another kind than nav_format says is refused, and a missing one."""
+    velocity, pose = {'gait_period': 0.7}, {'gait_period': 0.7, 'waypoint': {'cap': 1.0}}
+    right = _policies(tmp_path / 'right', lmg_h12=velocity, lmg_h12_pose=pose)
+    assert lmg.policy_path('velocity', right) == os.path.join(right, 'lmg_h12')
+    assert lmg.policy_path('pose', right) == os.path.join(right, 'lmg_h12_pose')
+    swapped = _policies(tmp_path / 'swapped', lmg_h12=pose, lmg_h12_pose=velocity)
+    with pytest.raises(RuntimeError, match='nav_format:=velocity, but .* holds a pose policy'):
+        lmg.policy_path('velocity', swapped)
+    with pytest.raises(RuntimeError, match='nav_format:=pose, but .* holds a velocity policy'):
+        lmg.policy_path('pose', swapped)
+    with pytest.raises(RuntimeError, match='nav_format:=pose: there is no such policy'):
+        lmg.policy_path('pose', _policies(tmp_path / 'one', lmg_h12=velocity))
+
+
+@pytest.mark.parametrize('launch_file', ['lmg_sim.launch.py', 'lmg_real.launch.py'])
+def test_lmg_refuses_a_wrong_policy_before_any_node(launch_file, monkeypatch, tmp_path):
+    """SAFETY: a policy of the wrong kind ends the launch while nothing runs yet."""
+    monkeypatch.setenv('ROS_DOMAIN_ID', '193')
+    wrong = _policies(tmp_path, lmg_h12={'waypoint': {'cap': 1.0}})
+    monkeypatch.setattr(lmg, 'policy_path', lambda kind, _path=lmg.policy_path: _path(kind, wrong))
+    entities = _load(launch_file).generate_launch_description().entities
+    context = _context(_load(launch_file).generate_launch_description())
+    before = []
+    with pytest.raises(RuntimeError, match='holds a pose policy'):
+        for entity in entities:
+            before.append(entity)
+            # the other refusals look for a running robot
+            if isinstance(entity, OpaqueFunction) and _checks_policy(entity):
+                entity.execute(context)
+    assert not any(isinstance(e, (Node, IncludeLaunchDescription)) for e in before)
+
+
+def _checks_policy(entity):
+    """Return whether an OpaqueFunction is check_policy's."""
+    return entity._OpaqueFunction__function.__qualname__.startswith('check_policy')
+
+
+def test_lmg_real_warns_of_a_pose_policy(monkeypatch, tmp_path):
+    """SAFETY: lmg_real says at its start that a pose policy has not passed the deploy gate."""
+    right = _policies(tmp_path, lmg_h12={}, lmg_h12_pose={'waypoint': {'cap': 1.0}})
+    monkeypatch.setattr(lmg, 'policy_path', lambda kind, _path=lmg.policy_path: _path(kind, right))
+    monkeypatch.setenv('ROS_DOMAIN_ID', '193')
+    for launch_file, nav_format, warns in (
+            ('lmg_real.launch.py', 'pose', True), ('lmg_real.launch.py', 'velocity', False),
+            ('lmg_sim.launch.py', 'pose', False)):
+        description = _load(launch_file).generate_launch_description()
+        context = _context(description, nav_format=nav_format)
+        (check,) = [e for e in description.entities
+                    if isinstance(e, OpaqueFunction) and _checks_policy(e)]
+        said = ' '.join(_text(context, action.msg) for action in check.execute(context) or [])
+        assert ('deploy gate' in said and 'estop in hand' in said) == warns, launch_file
+        assert _passed_to(launch_file, 'h12_locomanipulationgame.launch.py',
+                          nav_format=nav_format)['nav_format'] == nav_format
 
 
 def test_the_game_runs_the_h12_policy():
-    """whole_body_control_node runs golem_control's H1-2 policy, policies/lmg_h12 (no policy:=)."""
+    """whole_body_control_node runs policies/lmg_h12 unless nav_format says pose (no policy:=)."""
     policy_dir = os.path.join(get_package_share_directory('golem_control'), 'policies', 'lmg_h12')
     assert os.path.isfile(os.path.join(policy_dir, 'h12.yaml'))
     node = _walk('h12_locomanipulationgame.launch.py',
@@ -339,7 +407,8 @@ def test_the_game_runs_the_h12_policy():
     assert node.parameters['policy_dir'] == policy_dir
     for launch_file in ('lmg_sim.launch.py', 'lmg_real.launch.py',
                         'h12_locomanipulationgame.launch.py'):
-        assert 'policy' not in _declared_names(launch_file), launch_file
+        names = _declared_names(launch_file)
+        assert 'policy' not in names and 'nav_format' in names, launch_file
 
 
 def _declared_names(launch_file):

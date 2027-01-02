@@ -157,7 +157,9 @@ then, and install the version pinned there.
 The sim bringup starts the state publishers, `estop_node` on the sim's estop box,
 `safety_node` and `upper_control_node` (Pink IK) with the real robot's configs and
 delays (3 s, 5 s), the RL lower-body controller and nav. `lmg_sim.launch.py` runs the
-whole-body policy instead. `h12_desktop.launch.py` starts the SAM, YOLO, GraspGen
+whole-body policy instead; `nav_format:=pose` runs the one that walks to poses, which has not passed the
+deploy gate: on the real robot only with the gantry attached and the estop in hand.
+`h12_desktop.launch.py` starts the SAM, YOLO, GraspGen
 and embedding model servers, the skills node, the object memory and RViz beside either, on the sim's clock on any domain but
 0; on the real robot it runs SLAM and Nav2 as well. Common arguments:
 

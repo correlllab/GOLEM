@@ -49,6 +49,8 @@ setup(
             files('policies/almi/*')),
         (os.path.join('share', package_name, 'policies', 'lmg_h12'),
             files('policies/lmg_h12/*')),
+        (os.path.join('share', package_name, 'policies', 'lmg_h12_pose'),
+            files('policies/lmg_h12_pose/*')),
         # HOMIE's network with its licence (CC BY-NC-SA 4.0) and README isolated
         (os.path.join('share', package_name, 'policies', 'homie'),
             ['policies/homie/deploy.onnx', 'policies/homie/LICENSE',

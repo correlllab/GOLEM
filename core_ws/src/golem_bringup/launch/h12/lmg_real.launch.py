@@ -21,6 +21,9 @@ SAFETY: nothing commands the robot until both operator gates pass:
   2. ros2 service call /control/confirm_engage std_srvs/srv/Trigger engages it.
 The robot then walks on the operator's /cmd_vel, and on Nav2's /nav_cmd_vel while that is quiet.
 
+SAFETY: nav_format:=pose runs a policy that walks to poses. It has not passed the deploy gate:
+only with the gantry attached and the estop in hand. The launch says so at its start.
+
 SAFETY: whole_body_control_node has no fall check, and a stale /lowstate only
 pauses its publishing; golem_safety then keeps relaying its last targets, which do not
 balance the robot. The hardware estop is the stop: keep it in hand.
@@ -33,7 +36,7 @@ from golem_bringup.agent import agent_arguments, agent_block
 from golem_bringup.cores import controller_cores, controller_cpus_argument
 from golem_bringup.drivers import driver_arguments, driver_values
 from golem_bringup.include import include
-from golem_bringup.lmg import GAME_ARGS, game_arguments, NAV_CMD_VEL_TOPIC
+from golem_bringup.lmg import check_policy, GAME_ARGS, game_arguments, NAV_CMD_VEL_TOPIC
 from golem_bringup.maps import load_map_argument
 from golem_bringup.navigation import navigation, one_navigation_only, use_slam_argument
 from golem_safety.running_stack import one_stack_only
@@ -55,6 +58,8 @@ def generate_launch_description():
         *agent_arguments(),
         controller_cpus_argument(),
         load_map_argument(),
+        # SAFETY: before any node, refuse a policy of another kind than nav_format; warn of pose.
+        check_policy(real_robot=True),
         # SAFETY: before any node, so that a second Nav2 never commands the policy.
         one_navigation_only(),
         # Before any node: the controllers get CPUs of their own, every other program the rest.

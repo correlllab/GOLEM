@@ -6,7 +6,8 @@ Start the loco-manipulation game against the sim: golem_control's whole-body MAR
 
 Start the simulator first. Everything starts at once: the state publishers (h12_state),
 the command path (h12_control without upper_control_node, with the sim's estop box and the
-real robot's delay), the policy (h12_locomanipulationgame: golem_control's policies/lmg_h12/),
+real robot's delay), the policy (h12_locomanipulationgame: golem_control's policies/lmg_h12/,
+or policies/lmg_h12_pose/ with nav_format:=pose, which must hold a policy of that kind),
 the arm planner, navigation (use_slam; Nav2 publishes on /nav_cmd_vel, which the policy walks on
 only while the operator's /cmd_vel is quiet) and the agent with its tool server (agent).
 h12_desktop.launch.py starts the rest: the model servers, golem_skills and RViz.
@@ -31,7 +32,7 @@ import os
 
 from golem_bringup.agent import agent_arguments, agent_block
 from golem_bringup.include import include
-from golem_bringup.lmg import GAME_ARGS, game_arguments, NAV_CMD_VEL_TOPIC
+from golem_bringup.lmg import check_policy, GAME_ARGS, game_arguments, NAV_CMD_VEL_TOPIC
 from golem_bringup.maps import load_map_argument
 from golem_bringup.navigation import navigation, use_slam_argument
 from golem_ros2_models.paths import urdf_path
@@ -59,6 +60,8 @@ def generate_launch_description():
         *agent_arguments(),
         use_slam_argument('true'),
         load_map_argument(),
+        # Before any node: nav_format's policy must be there and of that kind.
+        check_policy(),
 
         # TF of the body from /lowstate.
         include('golem_bringup', 'h12/h12_state.launch.py', {

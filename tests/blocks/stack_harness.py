@@ -168,14 +168,14 @@ FAILURE_CLASSES = ("stance", "stance_marginal", "detect", "out_of_reach", "empty
 # Lower-case fragments of a skill's result message that name its failure class.
 # The messages are golem_skills' (skills/grasp.py, grasp_reach.py, place.py, base.py).
 # Detection failures name the hand cameras' miss ("did not find") or the place target
-# ("place target: ..."); they may carry a reach hint for a remembered point, so detect is
-# matched before out_of_reach. reach_direction keeps the hint's direction.
+# ("place target: ..."); detect is matched before out_of_reach. reach_direction keeps the
+# reach hint's direction.
 MESSAGE_CLASSES = (
     ("halt", ("halted", "estop", "heartbeat")),
     ("timeout", ("timed out", "skill timeout", "canceled")),
     ("detect", ("did not find", "no box", "place target:", "no mask", "detection", "no hand camera",
                 "no hand-camera frame", "not visible", "found no ", "objects in the picture are called",
-                "objects fit ", "not in the picture")),
+                "objects fit ", "its place is ")),
     ("out_of_reach", ("no reachable", "is reachable", "unreachable", "likely too", "across the body")),
     ("empty_grip", ("closed on nothing", "did not close")),
     ("lost_in_carry", ("lost in the lift",)),

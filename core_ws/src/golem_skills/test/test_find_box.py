@@ -88,8 +88,58 @@ def test_a_known_object_outside_the_picture_is_not_replaced_by_another():
     """Another cup in the picture is not the one that was pointed at."""
     node = _Node()
     node.know(at=(3.0, 0.0, 0.0))
-    assert node.find_box('cup', FRAME, None) == (None, 'its place is not in the picture')
+    boxed, why = node.find_box('cup', FRAME, None)
+    assert boxed is None and why.startswith('its place is right of the picture')
     assert node.asked == []
+
+
+@pytest.mark.parametrize('at, side', [
+    ((-3.0, 0.0, 0.0), 'left of'), ((3.0, 0.0, 0.0), 'right of'), ((0.0, 3.0, 0.0), 'above'),
+    ((0.0, -3.0, 0.0), 'below'), ((3.0, -3.0, 0.0), 'below and right of')])
+def test_an_object_outside_the_picture_is_told_by_side_and_distance(at, side):
+    """The refusal names the side, how far it is now, and from where and when it was seen."""
+    node = _Node()
+    node.know(at=at)
+    # seen from half as far as it is now
+    node.object_memory.remember('cup', at, 'camera_init', 3.0, 'head',
+                                tuple(0.5 * v for v in at), corners=cloud_corners(cube(at)))
+    far = np.hypot(*at[:2])
+    assert node.find_box('cup', FRAME, None) == (
+        None, f'its place is {side} the picture: {far:.2f} m away now, '
+              f'last seen from {far / 2:.2f} m, 7 s ago')
+
+
+@pytest.mark.parametrize('source', ['placed', 'pointed'])
+def test_a_place_no_camera_saw_is_not_told_as_seen(source):
+    """An entry a release or a caller wrote gives the distance alone."""
+    node = _Node()
+    node.object_memory.remember('cup', (3.0, 0.0, 0.0), 'camera_init', 3.0, source, (0, 0, 0),
+                                corners=cloud_corners(cube((3.0, 0.0, 0.0))))
+    assert node.find_box('cup', FRAME, None) == (
+        None, 'its place is right of the picture: 3.00 m away now')
+
+
+def test_an_entry_without_the_pelvis_gives_no_distance_it_does_not_have():
+    """Without where the robot stood only the time is told; in the pelvis frame also."""
+    node = _Node()
+    for frame, now in (('camera_init', '3.00 m away now, '), ('pelvis', '')):
+        node.object_memory.remember('cup', (3.0, 0.0, 0.0), frame, 3.0, 'head',
+                                    corners=cloud_corners(cube((3.0, 0.0, 0.0))))
+        assert node.find_box('cup', FRAME, None) == (
+            None, f'its place is right of the picture: {now}last seen 7 s ago')
+
+
+def test_a_missing_transform_is_told_as_that():
+    """Without the camera's place nobody knows whether the object is in the picture."""
+    node = _Node()
+    node.know()
+
+    def lookup_transform(*_a, **_k):
+        raise TransformException('no such frame')
+    node.lookup_transform = lookup_transform
+    boxed, why = node.find_box('cup', FRAME, None)
+    assert boxed is None and node.asked == []
+    assert why == 'whether its place is in the picture is not known: no transform to cam'
 
 
 def test_an_object_nobody_showed_is_found_by_a_name_that_fits_one():
@@ -100,6 +150,9 @@ def test_an_object_nobody_showed_is_found_by_a_name_that_fits_one():
     assert _Node(fits_name=2).find_box('cup', FRAME, None, any_one=True)[0] == Boxed(
         BY_NAME, True, True)
     assert _Node(fits_name=0).find_box('cup', FRAME, None, any_one=True)[0] is None
+    # nothing is said of a place the memory does not have
+    assert _Node(fits_name=0).find_box('cup', FRAME, None) == (
+        None, "SAM found no 'cup' in the picture")
 
 
 @pytest.mark.parametrize('loose', [{'any_one': True}, {'or_by_name': True}])

@@ -305,12 +305,11 @@ class HandLook:
                     f'{self.robot_now() - hint.stamp:.0f} s ago); aiming a hand camera there')
                 sight, reason = self.aimed_look(obj, point_p, arms, run, gh)
                 if sight is None:
-                    # where the memory places it and which way it is likely out of
-                    # reach, so the caller can step (the memory keeps it)
-                    from .place import reach_hint
-                    side = 'left' if point_p[1] >= 0.0 else 'right'
-                    why.append(f'aimed look: {reason} '
-                               f'({reach_hint(point_p, side, what="remembered point")})')
+                    # where the memory places it, so the caller can step (the memory keeps it);
+                    # nothing of reach: the grasp's was not checked, the look may fail for
+                    # another reason
+                    why.append(f'aimed look: {reason} (remembered at pelvis ({point_p[0]:.2f}, '
+                               f'{point_p[1]:.2f}, {point_p[2]:.2f}) m)')
         else:
             why.append(f'memory: {no_hint}')
         if sight is None:

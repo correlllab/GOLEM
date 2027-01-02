@@ -1,7 +1,7 @@
 """Test where a remembered object is looked for in a picture, and what is taken for it."""
 
 from golem_skills.target_view import (
-    cloud_corners, corners_size, project_box, same_object_place)
+    cloud_corners, corners_size, project_box, same_object_place, where_outside)
 import numpy as np
 import pytest
 
@@ -39,6 +39,17 @@ def test_the_corners_project_to_the_pixels_around_the_object():
 def test_an_object_outside_the_picture_has_no_box(centre):
     """Behind the camera, at its lens, beside the picture, or mostly cut by its edge."""
     assert project_box(cloud_corners(cube(centre)), K, W, H) is None
+
+
+@pytest.mark.parametrize('centre, where', [
+    ((0, 0, -0.5), 'behind the camera or too near it'),
+    ((0, 0, 0.02), 'behind the camera or too near it'),
+    ((0.6, 0, 0.5), 'right of the picture'), ((-0.6, 0, 0.5), 'left of the picture'),
+    ((0, 0.6, 0.5), 'below the picture'), ((0, -0.6, 0.5), 'above the picture'),
+    ((-0.6, 0.6, 0.5), 'below and left of the picture')])
+def test_where_an_object_outside_the_picture_lies(centre, where):
+    """In the picture's own directions: x to its right, y down."""
+    assert where_outside(cloud_corners(cube(centre)), K, W, H) == where
 
 
 def test_a_box_a_little_over_the_edge_is_cut_to_the_picture():

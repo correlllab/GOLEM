@@ -1,6 +1,7 @@
 """Read camera frames, call vision models and project detections into robot frames."""
 
 from dataclasses import dataclass
+import math
 import threading
 
 from custom_ros_messages.srv import GraspGen, SamSegment
@@ -14,7 +15,8 @@ from tf2_ros import TransformException
 
 from .hand_camera import cut_sides, lift, mask_array, mask_box, own_pixels
 from .perception_utils import transform_to_matrix
-from .target_view import project_box, same_object_place
+from .target_memory import SEEN_SOURCES
+from .target_view import project_box, same_object_place, where_outside
 
 
 # m, the depth range back-projected into clouds
@@ -152,14 +154,16 @@ class Perception:
         """
         known = self.known_object(obj) if held_at is None else self.object_memory.recall(obj)
         if known is not None and known.corners is not None:
-            box = self._project_entry(known, frame, held_at)
+            corners = self._corners_in_camera(known, frame, held_at)
+            box = None if corners is None else project_box(
+                corners, frame.info.k, frame.info.width, frame.info.height)
             if box is not None and (or_by_name or any_one):
                 mask, _ = self.segment_one(obj, box, frame.color, gh)
                 box = box if mask is not None else None
             if box is not None:
                 return Boxed(box), None
             if not (any_one or or_by_name):
-                return None, 'its place is not in the picture'
+                return None, self._why_no_box(known, corners, frame, held_at is not None)
         mask, alike, why = self._segment_best(obj, None, frame.color, gh)
         if mask is not None and alike > 1 and not any_one:
             return None, (f'{alike} objects in the picture are called {obj!r}; point at the '
@@ -168,8 +172,30 @@ class Perception:
         return (None, why or 'SAM\'s mask is empty') if box is None else (
             Boxed(box, True, alike > 1), None)
 
-    def _project_entry(self, entry, frame, held_at=None):
-        """Return the pixel box of a memory Entry's corners on `frame`, or None."""
+    def _why_no_box(self, entry, corners, frame, held):
+        """
+        Return why a memory Entry has no box on `frame`: the side its place lies on, how far.
+
+        `corners`: _corners_in_camera's. The distances are horizontal, pelvis to object. When
+        and from where it was seen is told only of an entry a camera wrote.
+        """
+        if corners is None:
+            return ('whether its place is in the picture is not known: no transform to '
+                    f'{frame.frame_id}')
+        side = where_outside(corners, frame.info.k, frame.info.width, frame.info.height)
+        told = []
+        now = None if held or entry.frame == 'pelvis' else self.pelvis_in_world()
+        if now is not None:
+            told.append(f'{math.dist(now[:2], entry.point[:2]):.2f} m away now')
+        if not held and entry.source in SEEN_SOURCES:
+            ago = f'{self.robot_now() - entry.stamp:.0f} s ago'
+            told.append(f'last seen {ago}' if now is None or entry.pelvis is None else
+                        f'last seen from {math.dist(entry.pelvis[:2], entry.point[:2]):.2f} m, '
+                        f'{ago}')
+        return f'its place is {side}' + (f': {", ".join(told)}' if told else '')
+
+    def _corners_in_camera(self, entry, frame, held_at=None):
+        """Return a memory Entry's (8, 3) corners in `frame`'s optical frame, or None (no TF)."""
         corners, source = np.asarray(entry.corners), entry.frame
         if held_at is not None:
             # its size, as it stood, around the point in the hand
@@ -184,8 +210,7 @@ class Perception:
                     frame.frame_id, source, when, timeout=RclpyDuration(seconds=0.5)).transform)
             except TransformException:
                 continue
-            return project_box(corners @ T[:3, :3].T + T[:3, 3], frame.info.k,
-                               frame.info.width, frame.info.height)
+            return corners @ T[:3, :3].T + T[:3, 3]
         return None
 
     def misplaced(self, obj, cloud, now):

@@ -451,8 +451,8 @@ class FrontierExploreSkill:
         it has. Aborts at the start, and before each goal, when there is no workspace to
         walk in. A failed or blocked goal is blacklisted; a goal reached or
         seen on the way counts in goals_reached. Aborts when a goal failed because the
-        workspace allows no driving now, and when goals were sent but none was reached:
-        the map is not explored then.
+        workspace allows no driving now, when there was no goal to send, and when goals were
+        sent but none was reached: the map is not explored then.
         """
         min_cells = request.min_frontier_cells or DEFAULT_MIN_CELLS
         blacklist_radius = request.blacklist_radius or DEFAULT_BLACKLIST_RADIUS
@@ -518,6 +518,17 @@ class FrontierExploreSkill:
                 return run.abort(
                     f'not explored: none of {sent} frontier goal(s) reached, the last failed '
                     f'({reason})')
+            if goal is None and not sent and not counts['reachable']:
+                return run.abort(
+                    'not explored: no edge of the known map is in reach; either nothing is '
+                    'left to explore from here or the robot is boxed in')
+            if goal is None and not sent:
+                return run.abort(
+                    f'not explored: no goal to walk to. {counts["reachable"]} cells at the edge '
+                    f'of the known map are in reach, in {counts["clusters"]} group(s): '
+                    f'{counts["small"]} under {min_cells} cells, {counts["no_fit"]} where the '
+                    f'robot does not fit, {len(frontiers) - len(candidates)} within '
+                    f'{min_goal_distance:.2f} m of it')
             if goal is None:
                 return run.succeed(
                     f'map explored: {run.result.goals_reached} of {sent} frontier '
@@ -567,8 +578,12 @@ class FrontierExploreSkill:
                     f'goal {sent}: failed ({reason}) after {last_end - start:.1f} s; '
                     'blacklisted'
                 )
-                doubt = self.workspace_bounds.in_doubt() or self.workspace_bounds.arms_block()
+                doubt = self.workspace_bounds.in_doubt()
+                then = 'once that is settled' if doubt else 'after a step back'
+                doubt = doubt or self.workspace_bounds.arms_block()
                 if doubt is not None:
                     return run.abort(
                         f'not explored: the robot may not drive now: {doubt}; '
-                        f'{run.result.goals_reached} of {sent} frontier goal(s) reached')
+                        f'{run.result.goals_reached} of {sent} frontier goal(s) reached, '
+                        f'{len(candidates)} left. The map is kept: explore again {then} and '
+                        'it goes on')

@@ -64,7 +64,8 @@ walk to it. Unreachable frontiers are blacklisted after a timeout and the
 explorer moves on; the action succeeds with
 `map explored: X of N frontier goal(s) reached (A by Nav2, B seen on the way), F failed`
 when no frontiers remain. It aborts with the reason when goals failed and none was reached,
-or when a goal fails or the next is due while the workspace allows no driving.
+when there was no goal to walk to at all, or when a goal fails or the next is due while the
+workspace allows no driving.
 
 ## The env knobs
 

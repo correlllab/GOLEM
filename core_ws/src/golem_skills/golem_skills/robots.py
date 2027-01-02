@@ -103,7 +103,7 @@ class RobotProfile:
     hand_size: float = 0.11
 
 
-# The postures are the pinch frames' poses at golem_upper_ik's named
+# 'prep' and the G1's 'home' are the pinch frames' poses at golem_upper_ik's named
 # configurations of the same name (its config/<robot>/robot.yaml), by forward
 # kinematics on golem_upper_ik's model of the robot with the torso or waist at
 # its hold (0 rad), rounded to 0.1 mm and 1e-4.
@@ -153,15 +153,18 @@ H12 = RobotProfile(
     grasp_frames={'left': 'left_graspgenx_frame', 'right': 'right_graspgenx_frame'},
     pinch_frames={'left': 'left_grasp_frame', 'right': 'right_grasp_frame'},
     prep_posture=H12_PREP,
-    # 'staging_left' and 'staging_right': the grasping arm above the workspace
-    # for a steep top-down approach, the other arm at 'prep'. Their wrist yaw
-    # sits 6.8 mrad inside golem_upper_ik's clip, and each side's own measured
-    # stop places it, so the two are not mirror images.
+    # The grasping arm above the workspace for a steep top-down approach, the other arm at
+    # 'prep'. So high that golem_ompl's obstacle check takes it over a 0.92 m table with
+    # blocks on it: the hand's collision sphere (0.088 m) keeps 0.08 m more from every OctoMap
+    # centre, and the 0.10 m layer centred 1.05 m up, 0.07 m above the standing pelvis, may be
+    # taken. The pitch of 45 deg, turned 30 deg inward, decides the arm's fold: steeper at this
+    # height the planner's IK swings the elbow up, and no grasp from above is in reach.
+    # Designed offline on golem_ompl's planner; unmeasured on the real H1-2.
     staging_postures={
-        'left': {'left': (0.3028, 0.1830, 0.0567, -0.0294, 0.6422, -0.0361, 0.7651),
+        'left': {'left': (0.4200, 0.1600, 0.2500, 0.0990, 0.3696, -0.2391, 0.8924),
                  'right': H12_PREP['right']},
         'right': {'left': H12_PREP['left'],
-                  'right': (0.3028, -0.1807, 0.0569, 0.0327, 0.6421, 0.0400, 0.7649)},
+                  'right': (0.4200, -0.1600, 0.2500, -0.0990, 0.3696, 0.2391, 0.8924)},
     },
     graspgen_gripper='magpie',
     # the arm is .87 m long; the farthest object grasped in 80 simulated tries was .95 m off

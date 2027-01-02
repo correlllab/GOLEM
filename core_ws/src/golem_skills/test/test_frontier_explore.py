@@ -2,6 +2,7 @@
 
 import math
 import os
+import re
 import threading
 import time
 from types import SimpleNamespace
@@ -651,8 +652,30 @@ def test_node_does_not_call_a_map_explored_that_it_could_not_drive_in(ros):
     assert f'Nav2 status {GoalStatus.STATUS_ABORTED}' in message
 
 
-@pytest.mark.parametrize('cause', ['doubt', 'arms'])
-def test_node_stops_at_the_first_goal_the_workspace_does_not_allow(ros, cause):
+@pytest.mark.parametrize('openings, start, said', [
+    ([(slice(20, 31), 79)], (3.6, 1.25),
+     'no goal to walk to. 5 cells at the edge of the known map are in reach, in 1 group(s): '
+     '0 under 5 cells, 0 where the robot does not fit, 1 within 0.70 m of it'),
+    ((), (1.0, 1.5),
+     'no edge of the known map is in reach; either nothing is left to explore from here or '
+     'the robot is boxed in')])
+def test_node_does_not_call_a_map_explored_when_there_was_no_goal(ros, openings, start, said):
+    """With its only frontier too near, or none at all, the robot walks nowhere and says why."""
+    fake = FakeStack(_room(60, 80, openings=openings), start)
+    fake.known[:] = True
+    fake.published = fake.map()
+    _, handle, _ = _explore(ros, fake, SkillFrontierExplore.Goal(min_frontier_cells=5))
+    result = handle.get_result_async()
+    assert _done(result, 30.0), 'no result in 30 s'
+    message = result.result().result.message
+    assert result.result().status == GoalStatus.STATUS_ABORTED, message
+    assert message == f'not explored: {said}'
+    assert fake.goals == []
+
+
+@pytest.mark.parametrize('cause, then', [
+    ('doubt', 'once that is settled'), ('arms', 'after a step back')])
+def test_node_stops_at_the_first_goal_the_workspace_does_not_allow(ros, cause, then):
     """A drive ended by the workspace ends the exploration with its reason, tries no other goal."""
     explorer = Explorer()
     setattr(explorer, cause, 'the map jumped 0.40 m')
@@ -663,6 +686,8 @@ def test_node_stops_at_the_first_goal_the_workspace_does_not_allow(ros, cause):
     message = result.result().result.message
     assert result.result().status == GoalStatus.STATUS_ABORTED, message
     assert 'may not drive now: the map jumped 0.40 m' in message and len(fake.goals) == 1
+    assert re.search(f'0 of 1 .* reached, [1-9][0-9]* left. The map is kept: explore again {then}',
+                     message), message
 
 
 def test_node_cancels_a_goal_seen_on_the_way(ros):

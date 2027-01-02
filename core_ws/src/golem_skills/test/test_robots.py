@@ -55,6 +55,60 @@ def test_every_posture_is_a_pelvis_position_and_a_unit_quaternion(name):
             assert np.linalg.norm(pose[3:]) == pytest.approx(1.0, abs=1e-3)
 
 
+@pytest.mark.parametrize('arm', ARMS)
+def test_the_staging_hand_keeps_off_what_is_mapped_on_a_high_table(arm):
+    """golem_ompl's check takes the H1-2's staging hand over a 0.92 m table with blocks on it."""
+    voxel = pytest.importorskip('golem_ompl.voxel_obstacles')
+    from golem_control.model.profile import load_profile
+    from golem_control.model.robot_model import RobotModel
+    from golem_skills.perception_utils import quat_to_rot
+    p, profile = robot_profile('h12'), load_profile('h12')
+    balls, q = voxel.ArmSpheres(profile), np.zeros(len(profile.body_joints))
+    hand = [i for i, link in enumerate(balls.links) if link.startswith(f'{arm}_wrist_yaw')]
+    T = np.asarray(RobotModel(profile).get_frame_transformation_body(p.pinch_frames[arm], q))
+    in_hand = (balls.centers(q)[hand] - T[:3, 3]) @ T[:3, :3]
+    pose = p.staging_postures[arm][arm]
+    centres = np.asarray(pose[:3]) + in_hand @ quat_to_rot(*pose[3:]).T
+    keep = voxel.ObstacleSettings().padding + voxel.OCTOMAP_CLOUD[1]
+    lowest = (centres[:, 2] - balls.radii[hand]).min() - keep
+    # the blocks end 0.03 m under the OctoMap's layer centred 1.05 m over the floor, so a map a
+    # little high fills it too; the pelvis stands at 0.98 m
+    assert lowest > 1.05 - 0.98
+
+
+@pytest.fixture(scope='module')
+def arm_planner():
+    """golem_ompl's planner for the H1-2's arms."""
+    planner = pytest.importorskip('golem_ompl.arm_planner')
+    from golem_control.lifecycle.ik_config import load_ik_config
+    from golem_control.model.profile import load_profile
+    return planner.ArmPlanner(load_profile('h12'), load_ik_config('h12', 'safety_split'))
+
+
+# the left arm's joints in rad: at 'prep' as placing leaves it, and after a hand look
+@pytest.mark.parametrize('start', [None, (-0.37, 1.0, -1.48, -0.63, -0.32, -0.05, 1.06),
+                                   (1.24, 0.59, -0.03, -0.42, -0.25, -0.18, -0.27)])
+@pytest.mark.parametrize('arm', ARMS)
+def test_the_planner_folds_the_staging_arm_for_a_grasp_from_above(arm_planner, arm, start):
+    """The way to the staging pose ends elbow out; elbow up, no grasp from above is in reach."""
+    from golem_skills.perception_utils import quat_to_rot
+    p, prof, config = robot_profile('h12'), arm_planner.profile, arm_planner.base_planner_config
+    side, mine = (1, slice(0, 7)) if arm == 'left' else (-1, slice(7, 14))
+    q = np.zeros(len(prof.body_joints))
+    arms = np.array(prof.named_configs['prep'], dtype=float)
+    if start is not None:
+        arms[mine] = np.array(start) * (1, side, side, 1, side, 1, side)
+    q[arm_planner.arm_mask] = arms
+    targets = {a: np.eye(4) for a in ARMS}
+    for a, pose in p.staging_postures[arm].items():
+        targets[a][:3, :3], targets[a][:3, 3] = quat_to_rot(*pose[3:]), pose[:3]
+    plan = arm_planner.plan_pose_goal(
+        q, arms, targets, (1 / 30, config.moving_speed, 5.0, config.timeout))
+    assert plan.outcome == 'planned'
+    pitch, _, yaw = np.asarray(plan.path[-1])[mine][:3]
+    assert pitch < 0 and side * yaw < -0.9
+
+
 @pytest.mark.parametrize('name', sorted(ROBOTS))
 def test_the_pinch_frames_are_golem_controls_grasp_frames(name):
     """Each arm's pinch frame is the grasp frame golem_control's /grasp_frame_target drives."""

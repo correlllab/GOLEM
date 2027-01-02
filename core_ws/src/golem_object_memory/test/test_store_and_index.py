@@ -7,7 +7,6 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-import numpy as np
 from PIL import Image
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -61,7 +60,7 @@ class FrameIndexTest(unittest.TestCase):
         with TemporaryDirectory() as d:
             index = FrameIndex(d, FakeEmbedder())
             for i, colour in enumerate(('red', 'green')):
-                index.enqueue(frame(colour), f'/f/{i:06d}.png', np.zeros(2), 0.0)
+                index.enqueue(frame(colour), f'/f/{i:06d}.png')
             index.flush()
             index.stop()
             self.assertEqual(json.loads(Path(d, 'frame_paths.json').read_text()),
@@ -79,7 +78,7 @@ class FrameIndexTest(unittest.TestCase):
         """A frame the embedder fails on is counted and left out; flush still returns."""
         with TemporaryDirectory() as d:
             index = FrameIndex(d, FakeEmbedder(fail_images=True))
-            index.enqueue(frame('red'), '/f/000000.png', np.zeros(2), 0.0)
+            index.enqueue(frame('red'), '/f/000000.png')
             index.flush()
             self.assertEqual((index.size, index.failed, index.embedded), (0, 1, 0))
             index.stop()
@@ -90,7 +89,7 @@ class FrameIndexTest(unittest.TestCase):
             embedder = FakeEmbedder()
             index = FrameIndex(d, embedder)
             for i, colour in enumerate(('red', 'green', 'blue')):
-                index.enqueue(frame(colour), f'/f/{i:06d}.png', np.zeros(2), 0.0)
+                index.enqueue(frame(colour), f'/f/{i:06d}.png')
             index.flush()
             hits = index.query_text('blue', top_k=-1)
             self.assertEqual(len(hits), 3)
@@ -116,8 +115,8 @@ class RetrievalTest(unittest.TestCase):
             store.add_entry(store.create_entry('mem_000004', '/f/000004.png', [3.0, 4.0, 0.0],
                                                timestamp='2026-07-22T12:00:00+00:00'))
             index = FrameIndex(str(Path(d, 'index')), FakeEmbedder())
-            index.enqueue(frame('red'), '/f/000004.png', np.zeros(2), 0.0)
-            index.enqueue(frame('blue'), '/f/no_number.png', np.zeros(2), 0.0)
+            index.enqueue(frame('red'), '/f/000004.png')
+            index.enqueue(frame('blue'), '/f/no_number.png')
             index.flush()
             candidates = retrieve_memory_candidates('red', str(capture), index, top_k=2,
                                                     episodic_memory=store)

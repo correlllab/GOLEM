@@ -103,6 +103,6 @@ def test_a_held_look_keeps_the_cloud_with_the_hand():
         robot=SimpleNamespace(prep_posture={}, grasp_frames={'left': 'hand'},
                               pinch_frames={'left': 'pinch'}),
         get_logger=lambda: SimpleNamespace(info=lambda _m: None, warn=lambda _m: None))
-    GraspSkill._held_look(node, None, None, 'left', 'cube', None)
+    GraspSkill._held_look(node, None, 'left', 'cube', None)
     p = matrix_to_pose(_pelvis(0.3, 0.1)).position
     assert asked == [{'held_at': (p.x, p.y, p.z)}, {'held': True}]

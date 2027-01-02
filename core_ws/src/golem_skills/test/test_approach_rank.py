@@ -140,7 +140,8 @@ def test_assess_reports_the_margin_and_check_keeps_its_answer(reach):
     far[0, 3] += 1.0
     r = model.assess(q, frame, [(far, 'pre-grasp', (0.025, 0.1), False)], None, (0,))
     assert r.why is not None and r.margin is None and r.residual[0] > 0.025
-    assert model.check(q, frame, [(far, 'pre-grasp', (0.025, 0.1), False)], None) == r.why
+    again = model.assess(q, frame, [(far, 'pre-grasp', (0.025, 0.1), False)], None)
+    assert again.why == r.why
 
 
 class _Log:
@@ -243,8 +244,7 @@ def test_no_reachable_approach_aborts_naming_the_closest():
     """With every approach missed, the error starts 'no reachable grasp' and names the closest."""
     node = _Node({(50, -45): ReachResult('the IK stops 3 mm short', residual=(0.003, 0.0)),
                   (70, 30): SCENE})
-    cands, note, err = node._rank_by_margin('red block', 'right', _cands(), None,
-                                            toward=(0.38, -0.20, -0.21))
+    cands, note, err = node._rank_by_margin('red block', 'right', _cands(), None)
     assert err.startswith('no reachable grasp for')
     assert 'checked 28 approaches' in err and '1 of them hitting the scene' in err
     assert 'top_down-50deg-yaw-45: the IK stops 3 mm short' in err
@@ -424,8 +424,7 @@ def test_a_refusal_by_the_scene_alone_asks_for_the_other_arm_not_a_step():
     """Every approach hitting a neighbour: the abort says so and gives no step."""
     node = _Node({})
     node.reach_assess = lambda *a: SCENE
-    cands, note, err = node._rank_by_margin('red block', 'right', _cands(), None,
-                                            toward=(0.38, -0.20, -0.21))
+    cands, note, err = node._rank_by_margin('red block', 'right', _cands(), None)
     assert err.startswith('no reachable grasp for') and 'step dx=' not in err
     assert 'no base step changes that: try the other arm' in err
 
@@ -663,7 +662,7 @@ def test_a_refusal_names_the_base_step_that_makes_an_approach_reachable():
         return miss(0.03)
     node.reach_assess = assess
     cands, note, err = node._rank_by_margin('red block', 'right', _cands((0.44, -0.05, -0.21)),
-                                            None, toward=(0.44, -0.05, -0.21))
+                                            None)
     assert err.startswith('no reachable grasp for')
     m = re.search(r'after step dx=([-+0-9.]+) dy=([-+0-9.]+) an approach is reachable', err)
     assert m is not None and float(m.group(1)) > 0.0

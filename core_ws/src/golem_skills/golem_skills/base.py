@@ -800,7 +800,7 @@ class SkillsBase(SkillClients, Perception, PelvisWatch, Node):
                       label='', stable_stop_msgs=None,
                       lin_tol=0.01, ang_tol=0.05):
         """
-        Drive `frame` to `pose` (pelvis frame) with one /grasp_frame_target goal; return reached.
+        Drive `frame` to `pose` (pelvis frame), planned or in a straight line; return reached.
 
         `frame` is one of the robot's grasp or pinch frames (robots.py). The
         goal targets its arm's pinch frame, the frame the controller drives,
@@ -809,7 +809,7 @@ class SkillsBase(SkillClients, Perception, PelvisWatch, Node):
         goal too.
 
         `duration_sec` is the goal's timeout, s of robot time (planning and
-        the path included). `do_plan` asks the controller for a planned path.
+        the path included). `do_plan` asks golem_ompl for a collision-free path.
 
         `label` names what the move is for (e.g. 'contact descent') and is in
         every log line of the move.
@@ -1171,8 +1171,8 @@ class SkillsBase(SkillClients, Perception, PelvisWatch, Node):
         `travel_max`: arm -> the most (rad) a plan may move any joint of it; a plan that moves
         one further is not sent and counts as a planning failure.
 
-        SAFETY: every arm goal of the skills passes here, and an unplanned one
-        that asks a pinch frame for more than DIRECT_GOAL_MAX_M or
+        SAFETY: every arm goal of the skills passes here, except apply_wrench's own small ones.
+        An unplanned one that asks a pinch frame for more than DIRECT_GOAL_MAX_M or
         DIRECT_GOAL_MAX_RAD from its measured pose is sent as a straight line of
         goals BLEND_STEP_M apart at BLEND_ROW_SPEED, so the arm controller never
         runs a long direct move at full speed. A planned move goes as the waypoints

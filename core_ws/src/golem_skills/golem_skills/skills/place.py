@@ -10,7 +10,7 @@ cancelling pelvis sway since the detection -> open the hand.
 
 The carry (_carry): a straight transit to the pre-release pose, which clears the
 target by PRE_RELEASE_CLEARANCE_M, in short unplanned goals, world-anchored; one
-that stops short gives the pose up for the next, from wherever the hand stopped.
+that stops short ends the place, unless the check foresaw a joint limit there.
 The planner is not used near the table: it refuses goals a few centimetres above
 the blocks (the OctoMap and the head cloud are padded, it does not model the held
 object), and a planned goal it cannot solve halts the arms for the whole goal.
@@ -34,9 +34,9 @@ object's geometry: the bottom point is known for the grasp's orientation.
 
 The pre-release and release poses are first solved on golem_upper_ik's IK model
 from the measured joints (GraspReach.reach_check), and a candidate the IK does
-not reach is skipped without moving the arm. A candidate the arm stops short
-of is given up for the next; a descent that had started backs up to the
-pre-release pose first, so the hand is not left low over the target. With none
+not reach is skipped without moving the arm. A descent that stops short backs up
+to the pre-release pose, so the hand is not left low over the target, and the next
+pose the check passed is tried. With none
 reached the goal aborts saying where the target is (reach_hint).
 
 SAFETY: the hand opens only with the object in it and the arms free to move. Its state is
@@ -857,7 +857,7 @@ class PlaceSkill(PlaceServo):
             seen_from = None
         else:
             # the head camera, then the FREE hand's camera (aimed where the memory last
-            # saw the target, else from its fixed look posture): the holding hand is not
+            # saw the target, else in its sweep over the table): the holding hand is not
             # re-aimed, which would swing the held object
             found, err = self.find_target(
                 place, run, gh, self._free_arms(requested),
@@ -1041,13 +1041,13 @@ class PlaceSkill(PlaceServo):
             arm, (p.position.x, p.position.y, p.position.z), f, self.robot_now(),
             self.pelvis_in_world())
 
-    def _verify_move(self, run, gh, arm, kind, pose, label):
+    def _verify_move(self, run, gh, arm, pose, label):
         """
         Move `arm`'s pinch frame to a verification try's `pose` (pelvis); return reached.
 
         Every try is a short move in free space above the table (within
         VERIFY_MAX_HAND_SHIFT_M), so it goes as short unplanned goals in a straight
-        line, the orientation slerped (`kind` is for the log): planned, such a
+        line, the orientation slerped: planned, such a
         move was routed through a wide swing that leaned the robot onto its
         estop (Blocks sim, lc/g run 2: 7 cm asked, the path 25 cm out and 1.6 rad
         turned). The other arm stays where it is.
@@ -1246,7 +1246,7 @@ class PlaceSkill(PlaceServo):
                     self.robot.pinch_frames[arm], [(pose, label, AIM_REACH_TOL, False)], None):
                 why = f'{label}: the reach model refuses it'
                 continue
-            if not self._verify_move(run, gh, arm, kind, pose, label):
+            if not self._verify_move(run, gh, arm, pose, label):
                 halt = self.arm_halt_reason() or self.balance_halt_reason()
                 if halt is not None or gh.is_cancel_requested:
                     return None, f'not verified: the move to look failed ({halt or "canceled"})'
@@ -1489,7 +1489,7 @@ class PlaceSkill(PlaceServo):
         hand_quat = None if hand is None else pose_quat(hand)
         contact_in_grasp = None
         if outcome is not None:
-            T_off = self._pinch_frame_offset(arm)
+            T_off = self._pinch_offset(frames[GRASP])
             if T_off is None:
                 self.get_logger().warn(
                     f'place: no TF {frames[GRASP]} -> {frames[PINCH]}; not trying the '

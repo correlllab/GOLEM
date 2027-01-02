@@ -43,9 +43,9 @@ class FrameIndex:
     """
     Keep a FAISS IndexFlatIP of frame embeddings, appended on a background thread.
 
-    enqueue(rgb, frame_path, robot_xy, robot_yaw) queues a frame; the worker embeds it,
-    appends its row and rewrites the three index files. query_text(text, top_k) embeds
-    the text and searches the live index.
+    enqueue(rgb, frame_path) queues a frame; the worker embeds it, appends its row and
+    rewrites the three index files. query_text(text, top_k) embeds the text and searches
+    the live index.
     """
 
     INDEX_BIN = "index.bin"
@@ -96,10 +96,9 @@ class FrameIndex:
         with self._query_lock:
             return 0 if self._faiss_index is None else int(self._faiss_index.ntotal)
 
-    def enqueue(self, rgb: np.ndarray, frame_path: str,
-                robot_xy: np.ndarray, robot_yaw: float) -> None:
-        """Queue a frame for embedding and return at once; the arrays are copied."""
-        self._q.put((rgb.copy(), frame_path, robot_xy.copy(), float(robot_yaw)))
+    def enqueue(self, rgb: np.ndarray, frame_path: str) -> None:
+        """Queue a frame for embedding and return at once; the array is copied."""
+        self._q.put((rgb.copy(), frame_path))
 
     def flush(self) -> None:
         """Block until every queued frame has been embedded (or skipped) and saved."""
@@ -204,7 +203,7 @@ class FrameIndex:
             if item is None:
                 self._q.task_done()
                 break
-            rgb, frame_path, _robot_xy, _robot_yaw = item
+            rgb, frame_path = item
             success = False
             try:
                 with self._query_lock:

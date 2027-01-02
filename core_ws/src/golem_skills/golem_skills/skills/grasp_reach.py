@@ -6,7 +6,7 @@ off, straight-line transit to the pre-grasp, in along the grasp axis) on golem_u
 own IK model, from the arm's measured joint positions (/joint_states), and tests the hand
 at the pre-grasp and along the grasp axis against the head-camera scene: the points it
 would sit in, and, where the camera does not see, the support extended toward the robot
-(reach_model.ReachModel.check). A candidate that fails either is skipped without moving
+(reach_model.ReachModel.assess). A candidate that fails either is skipped without moving
 the arm, which costs about a second instead of a failed approach and a reset to 'prep'.
 
 The model is built and the checks run in a child process (reach_model.serve): pinocchio's
@@ -164,7 +164,8 @@ class GraspReach:
         model or the joint state is unavailable (logged), so the executor tries the
         candidate as before. Blocks the calling thread only.
         """
-        return self._reach_request(frame, waypoints, obstacles, None)
+        result = self.reach_assess(frame, waypoints, obstacles, ())
+        return None if result is None else result.why
 
     def reach_assess(self, frame, waypoints, obstacles, margin_at):
         """
@@ -173,10 +174,6 @@ class GraspReach:
         As reach_check, plus the arm's joint-limit margin after the waypoints whose
         indices are in `margin_at` (ReachModel.assess).
         """
-        return self._reach_request(frame, waypoints, obstacles, tuple(margin_at))
-
-    def _reach_request(self, frame, waypoints, obstacles, margin_at):
-        """Send one check to the child process; return its answer, or None (logged) without."""
         self._reach_model_start()
         with self._reach_lock:
             js = self.latest_joint_state()
@@ -189,9 +186,7 @@ class GraspReach:
             request = (list(js.name), list(js.position), frame,
                        [(pose_to_matrix(p), label, tol, scene)
                         for p, label, tol, scene in waypoints],
-                       obstacles)
-            if margin_at is not None:
-                request += (margin_at,)
+                       obstacles, tuple(margin_at))
             try:
                 self._reach_conn.send(request)
                 if not self._reach_conn.poll(REACH_CHECK_TIMEOUT_SEC):

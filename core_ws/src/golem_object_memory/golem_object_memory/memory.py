@@ -194,7 +194,7 @@ class ObjectMemory:
                 rgb = np.asarray(Image.open(image_path).convert('RGB'))
             except OSError:
                 continue
-            self._index.enqueue(rgb, resolved, np.asarray(pose[:2], dtype=np.float64), pose[2])
+            self._index.enqueue(rgb, resolved)
 
     def _load_stale(self) -> dict[str, set[str]]:
         """Return the stale marks on disk; a file that cannot be read marks nothing."""
@@ -301,8 +301,7 @@ class ObjectMemory:
             ))
             if before_index is not None:
                 before_index(str(image_path.resolve()))
-            self._index.enqueue(np.asarray(image), str(image_path.resolve()),
-                                np.asarray(pose[:2], dtype=np.float64), pose[2])
+            self._index.enqueue(np.asarray(image), str(image_path.resolve()))
         return memory_id
 
     def flush(self) -> None:

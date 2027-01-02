@@ -1,7 +1,7 @@
 """
 Replay a grasp approach on golem_upper_ik's IK model and test the hand against the scene.
 
-ReachModel.check() steps the same differential IK golem_upper_ik's frame_task_server steps,
+ReachModel.assess() steps the same differential IK golem_upper_ik's frame_task_server steps,
 on the frame it drives (the arm's grasp frame, the skills' pinch frame), from a measured
 joint state, along the approach's waypoints, and tests the hand against the
 head-camera scene: the points it would sit in, and the support surface extended toward
@@ -299,10 +299,6 @@ class ReachModel:
                 best = (d, name)
         return best
 
-    def check(self, q_body, frame, waypoints, obstacles):
-        """Return why the approach along `waypoints` fails, or None (assess's verdict)."""
-        return self.assess(q_body, frame, waypoints, obstacles).why
-
     def assess(self, q_body, frame, waypoints, obstacles, margin_at=()):
         """
         Return the ReachResult of the approach along `waypoints` from body q `q_body`.
@@ -374,9 +370,8 @@ def serve(conn, robot, clip_limits=None):
     `clip_limits` goes to ReachModel.
 
     Sends ('ready', build s) or ('error', reason) once, then for each request
-    (joint names, positions, frame, waypoints, obstacles) one ('ok', ReachModel.check's
-    answer), for each one with margin_at appended one ('ok', ReachModel.assess's
-    ReachResult), or ('error', reason).
+    (joint names, positions, frame, waypoints, obstacles, margin_at) one ('ok',
+    ReachModel.assess's ReachResult), or ('error', reason).
     """
     try:
         t0 = time.monotonic()
@@ -391,10 +386,8 @@ def serve(conn, robot, clip_limits=None):
         except (EOFError, OSError):
             return
         try:
-            names, positions, frame, waypoints, obstacles = request[:5]
-            q = model.body_q(names, positions)
-            reply = ('ok', model.check(q, frame, waypoints, obstacles) if len(request) == 5
-                     else model.assess(q, frame, waypoints, obstacles, request[5]))
+            names, positions, *approach = request
+            reply = ('ok', model.assess(model.body_q(names, positions), *approach))
         except Exception as e:  # noqa: BLE001 - one bad request leaves the model serving
             reply = ('error', f'{type(e).__name__}: {e}')
         conn.send(reply)

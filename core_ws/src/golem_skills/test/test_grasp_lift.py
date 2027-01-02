@@ -28,7 +28,7 @@ class _Node:
         self.fail_at = fail_at
         self.moves = []
 
-    def _pinch_frame_offset(self, arm):
+    def _pinch_offset(self, frame):
         """Return the stand-in's GraspGenX -> pinch offset."""
         return self.offset
 

@@ -3,8 +3,8 @@ Find a named object and remember where it is, without moving toward it (/skill/l
 
 LocateSkill is a mixin of SkillsNode. The goal runs the grasp's detection order
 (HandLook.find_target): the arms to 'prep', the head camera, then a hand camera aimed
-where the object memory last saw it, then the fixed look postures: goal.arm's hand
-only, or with no arm a sweep of both hands' look postures, leaving out a hand the
+where the object memory last saw it, then a sweep of hand looks over the table
+(look_aim.py): with goal.arm's hand only, or with no arm both, leaving out a hand the
 memory says holds something. Every hand frame also refreshes the memory for the
 other objects it knows (memory_refresh). What it finds is written to the memory, so a
 caller fills it before a grasp or place: from a step back, where the head camera sees a

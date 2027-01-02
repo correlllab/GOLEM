@@ -261,7 +261,7 @@ class HandLook:
         camera; with `fresh_ok`, a fresh memory entry (target_memory's fresh(): a
         Found whose obj_cloud is None and whose entry carries the top); when the
         memory hints where it is, a hand camera aimed there (aimed_look); then the
-        fixed look postures (hand_look). What is found is written to the memory
+        sweep of hand looks over the table (hand_look). What is found is written to the memory
         (remember_seen). With `fresh_last`, when every camera failed, a fresh
         entry is the answer after all (the grasp's coarse target). Found.camera
         says which rule found it ('memory' for a fresh entry).

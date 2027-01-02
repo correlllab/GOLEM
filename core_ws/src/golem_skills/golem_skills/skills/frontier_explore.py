@@ -34,6 +34,7 @@ import threading
 from action_msgs.msg import GoalStatus
 from custom_ros_messages.action import SkillFrontierExplore
 from golem_slam.drive_sign import DriveSign
+from golem_slam.workspace import contains
 from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import OccupancyGrid
 import numpy as np
@@ -151,17 +152,6 @@ def parse_footprint(text):
     return points
 
 
-def _inside(px, py, polygon):
-    """Return boolean mask of points (px, py) inside polygon by the even-odd rule."""
-    inside = np.zeros(np.shape(px), bool)
-    for (x1, y1), (x2, y2) in zip(polygon, np.roll(polygon, -1, axis=0)):
-        if y1 == y2:
-            continue
-        crosses = (y1 > py) != (y2 > py)
-        inside ^= crosses & (px < x1 + (py - y1) * (x2 - x1) / (y2 - y1))
-    return inside
-
-
 def footprint_fits(costmap, x, y, yaw, footprint):
     """Return True if no lethal costmap cell centre lies inside the footprint at (x, y, yaw)."""
     reach = float(np.hypot(footprint[:, 0], footprint[:, 1]).max())
@@ -172,7 +162,7 @@ def footprint_fits(costmap, x, y, yaw, footprint):
     cx, cy = cell_centres(costmap, rows, cols)
     c, s = math.cos(yaw), math.sin(yaw)
     dx, dy = cx - x, cy - y
-    covered = _inside(c * dx + s * dy, -s * dx + c * dy, footprint)
+    covered = contains(footprint, c * dx + s * dy, -s * dx + c * dy)
     return not np.any(sample(costmap, cx[covered], cy[covered]) >= COSTMAP_LETHAL)
 
 
@@ -358,15 +348,6 @@ class FrontierExploreSkill:
             arr.markers.append(mk)
         self._frontier_markers.publish(arr)
 
-    def _clear_frontier_markers(self):
-        """Delete every frontier marker."""
-        arr = MarkerArray()
-        wipe = Marker()
-        wipe.header.frame_id = self.map_frame
-        wipe.action = Marker.DELETEALL
-        arr.markers.append(wipe)
-        self._frontier_markers.publish(arr)
-
     def _frontier_wait(self, future, timeout, gh=None, drive=None):
         """
         Return future result, or None after timeout s (node clock) or on gh cancel.
@@ -440,7 +421,7 @@ class FrontierExploreSkill:
             self.get_logger().error(f'internal error: {e!r}')
             return run.abort(f'internal error: {e}') if gh.is_active else run.result
         finally:
-            self._clear_frontier_markers()
+            self._publish_frontier_markers(())
 
     def _explore_loop(self, gh, run, request):
         """

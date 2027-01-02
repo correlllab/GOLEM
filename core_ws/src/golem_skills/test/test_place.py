@@ -620,7 +620,7 @@ class _UnreachableNode:
         """Log the carry's start as the skill does."""
         return PlaceSkill._log_carry_start(self, *args)
 
-    def _pinch_frame_offset(self, arm):
+    def _pinch_offset(self, frame):
         """Return the pinch point 0.147 m along the GraspGenX +Z."""
         T = np.eye(4)
         T[2, 3] = 0.147

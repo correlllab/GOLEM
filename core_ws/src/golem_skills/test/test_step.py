@@ -431,7 +431,7 @@ class StubNode(StepSkill):
         """Return the test's elbows."""
         return self.elbows
 
-    def _step_map_trusted(self, cfg):
+    def _step_map_trusted(self):
         """Return the test's verdict on the map ahead."""
         return self.trusted
 
